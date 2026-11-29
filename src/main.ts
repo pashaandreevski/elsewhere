@@ -101,7 +101,8 @@ const CHANNEL_ICONS: Record<ChannelId, string> = {
 };
 
 const PLAY_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="margin-left:2px;"><polygon points="6,4 20,12 6,20"/></svg>`;
-const PAUSE_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1.5"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.5"/></svg>`;
+const SOUND_ON_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.18"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const SOUND_OFF_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
 const MIXER_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="currentColor"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/></svg>`;
 const SPARK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>`;
 const SHARE_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
@@ -814,8 +815,7 @@ function getMiniWindowSnapshot(): MiniWindowSnapshot {
 
 const miniWindow = new MiniSanctuaryWindow({
   onToggleAudio: () => {
-    audioUnlocked = true;
-    void engine.togglePlay().then(() => syncPlayButtons());
+    toggleSoundscape();
   },
   onToggleTimer: () => {
     startOrPauseTimer();
@@ -982,12 +982,45 @@ function syncEngineAndVisuals(): void {
   atmosphere?.setAudioLevels(state.mix, state.muted);
 }
 
+let resumeAudioWithTimer = false;
+
+function isSoundAudible(): boolean {
+  return engine.playing && !state.masterMuted && state.masterVolume > 0.01;
+}
+
+function toggleSoundscape(): void {
+  audioUnlocked = true;
+  resumeAudioWithTimer = false;
+  if (isSoundAudible()) {
+    engine.pause();
+    syncPlayButtons();
+    syncMiniWindow();
+  } else {
+    if (state.masterMuted || state.masterVolume <= 0.01) {
+      state.masterMuted = false;
+      if (state.masterVolume <= 0.01) {
+        state.masterVolume = 0.72;
+        engine.setMasterVolume(state.masterVolume);
+      }
+      engine.setMasterMuted(false);
+      persist();
+    }
+    void engine.play().then(() => {
+      syncPlayButtons();
+      syncMiniWindow();
+    });
+  }
+}
+
 function syncPlayButtons(): void {
   const btn = document.getElementById('btn-master-play');
   if (btn) {
-    btn.classList.toggle('playing', engine.playing);
-    btn.innerHTML = engine.playing ? PAUSE_SVG : PLAY_SVG;
-    btn.setAttribute('aria-label', engine.playing ? 'Pause soundscape' : 'Play soundscape');
+    const audible = isSoundAudible();
+    btn.classList.toggle('playing', audible);
+    btn.innerHTML = audible ? SOUND_ON_SVG : SOUND_OFF_SVG;
+    btn.setAttribute('aria-pressed', String(audible));
+    btn.setAttribute('aria-label', audible ? 'Turn sound off' : 'Turn sound on');
+    btn.setAttribute('title', audible ? 'Sound On — click to pause sound (Space)' : 'Sound Off — click to play sound (Space)');
   }
 }
 
@@ -1191,6 +1224,12 @@ function startOrPauseTimer(): void {
       state.timerSecondsLeft = Math.max(0, Math.ceil((state.timerEndAt - Date.now()) / 1000));
     }
     stopTimerInterval();
+    if (state.timerMode === 'focus' && isSoundAudible()) {
+      resumeAudioWithTimer = true;
+      engine.pause();
+    } else {
+      resumeAudioWithTimer = false;
+    }
     render();
     syncMiniWindow();
     return;
@@ -1208,7 +1247,10 @@ function startOrPauseTimer(): void {
   state.timerRunning = true;
   state.timerEndAt = Date.now() + state.timerSecondsLeft * 1000;
   if (state.timerMode === 'focus') {
-    ensureAudioPlaying();
+    if (isFreshStart || resumeAudioWithTimer) {
+      ensureAudioPlaying();
+    }
+    resumeAudioWithTimer = false;
     if (isFreshStart && state.voiceCuesEnabled) {
       engine.playVoiceCue(VOICE_CUES.start.url);
     }
@@ -1238,6 +1280,7 @@ function resetTimer(): void {
     return;
   }
   stopTimerInterval();
+  resumeAudioWithTimer = false;
   state.timerHasStarted = false;
   state.timerLoggedThisRun = false;
   state.timerTotalSec = state.timerMinutes * 60;
@@ -2098,7 +2141,7 @@ function render(): void {
 
   const totalSec = Math.max(1, state.timerTotalSec);
   const progressPct = Math.round(Math.max(0, Math.min(100, ((totalSec - state.timerSecondsLeft) / totalSec) * 100)));
-  const isPausedMidway = !state.timerRunning && state.timerHasStarted && state.timerSecondsLeft < state.timerTotalSec;
+  const isPausedMidway = !state.timerRunning && state.timerHasStarted && state.timerSecondsLeft > 0;
   const timerCta = state.timerRunning ? 'Pause' : isPausedMidway ? 'Resume' : 'Start Focus';
   const masterFill = state.masterMuted ? 0 : Math.round(state.masterVolume * 100);
   const toneFill = Math.round(state.tone * 100);
@@ -2203,11 +2246,12 @@ function render(): void {
 
           <button
             id="btn-master-play"
-            class="play-btn ${engine.playing ? 'playing' : ''}"
-            aria-label="${engine.playing ? 'Pause soundscape' : 'Play soundscape'}"
-            title="Play / Pause sound (Space)"
+            class="play-btn ${isSoundAudible() ? 'playing' : ''}"
+            aria-pressed="${isSoundAudible()}"
+            aria-label="${isSoundAudible() ? 'Turn sound off' : 'Turn sound on'}"
+            title="${isSoundAudible() ? 'Sound On — click to pause sound (Space)' : 'Sound Off — click to play sound (Space)'}"
           >
-            ${engine.playing ? PAUSE_SVG : PLAY_SVG}
+            ${isSoundAudible() ? SOUND_ON_SVG : SOUND_OFF_SVG}
           </button>
 
           <div class="dock-divider" aria-hidden="true"></div>
@@ -2989,10 +3033,7 @@ function bindEvents(): void {
     void promptInstallApp();
   });
 
-  document.getElementById('btn-master-play')?.addEventListener('click', () => {
-    audioUnlocked = true;
-    void engine.togglePlay().then(() => syncPlayButtons());
-  });
+  document.getElementById('btn-master-play')?.addEventListener('click', toggleSoundscape);
 
   document.getElementById('slider-master')?.addEventListener('input', (e) => {
     const inp = e.target as HTMLInputElement;
@@ -3210,8 +3251,7 @@ window.addEventListener('keydown', (e) => {
 
   if (e.code === 'Space' && tag !== 'BUTTON') {
     e.preventDefault();
-    audioUnlocked = true;
-    void engine.togglePlay().then(() => syncPlayButtons());
+    toggleSoundscape();
   } else if (e.key === 's' || e.key === 'S') {
     e.preventDefault();
     startOrPauseTimer();

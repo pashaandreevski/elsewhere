@@ -364,6 +364,37 @@ def main():
             assert ms_title == "Finish Q3 onboarding narrative", f"Expected MediaSession title, got {ms_title!r}"
             page.screenshot(path=str(SHOTS / "02-sanctuary-desktop.png"))
 
+            # Verify unified Focus Pause (pauses timer + sound) and independent Speaker toggle
+            page.click("#btn-timer-toggle")
+            page.wait_for_timeout(300)
+            assert (page.text_content("#btn-timer-toggle") or "").strip() == "Pause", "Expected Pause CTA while running"
+            assert page.locator("#btn-master-play.playing").count() == 1, "Sound should be playing during Focus"
+            page.screenshot(path=str(SHOTS / "19-active-sprint-dock.png"))
+
+            # Pause Focus -> pauses BOTH timer and sound cleanly
+            page.click("#btn-timer-toggle")
+            page.wait_for_timeout(250)
+            assert (page.text_content("#btn-timer-toggle") or "").strip() == "Resume", "Expected Resume CTA when paused"
+            assert page.locator("#btn-master-play.playing").count() == 0, "Focus Pause must also pause soundscape"
+
+            # Resume Focus -> resumes BOTH timer and sound seamlessly
+            page.click("#btn-timer-toggle")
+            page.wait_for_timeout(300)
+            assert (page.text_content("#btn-timer-toggle") or "").strip() == "Pause", "Expected Pause CTA on Resume"
+            assert page.locator("#btn-master-play.playing").count() == 1, "Focus Resume must restore soundscape"
+
+            # Speaker toggle silences sound independently without pausing Focus timer
+            page.click("#btn-master-play")
+            page.wait_for_timeout(200)
+            assert page.locator("#btn-master-play.playing").count() == 0, "Speaker button should silence sound"
+            assert (page.text_content("#btn-timer-toggle") or "").strip() == "Pause", "Timer must keep running when sound silenced"
+            page.click("#btn-master-play")
+            page.wait_for_timeout(250)
+            assert page.locator("#btn-master-play.playing").count() == 1, "Speaker button should restore sound"
+            page.click("#btn-timer-reset")
+            page.wait_for_timeout(200)
+            print("[PASS] Unified Focus Pause + independent Speaker audio toggle verified")
+
             # Simulate 30m session -> Wave 3 Closure Dispatch (Outcomes + 5m Break)
             page.click("#btn-atelier-pill")
             page.wait_for_timeout(250)
