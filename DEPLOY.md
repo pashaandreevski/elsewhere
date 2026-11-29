@@ -48,11 +48,11 @@ Then create a **public** repository named `elsewhere` on GitHub and push:
 ### Step 3 — Quick Smoke Test (2 Minutes)
 
 1. Open `https://<YOUR-GITHUB-USERNAME>.github.io/elsewhere/` in Incognito.
-2. Click **Step Inside & Listen** — confirm room art, ambient video, and audio start cleanly.
-3. Open DevTools → **Network** — verify **0 404s** and **0 external network requests**.
-4. Toggle **Offline** in DevTools → reload — confirm **Elsewhere** boots offline from the Service Worker cache.
+2. Click **Step Inside & Listen** — confirm room art, ambient video, and audio start cleanly, and verify in DevTools → **Application → Cache Storage** that **no** `elsewhere-*` caches exist yet (opt-in guarantee).
+3. Open **Mixer**, click **`Offline: Off`**, watch progress reach **`Offline: Ready ✓`** (~6 MB), and verify **0 404s** and **0 external network requests** in DevTools → **Network**.
+4. Toggle **Offline** + **Disable cache** in DevTools → reload — confirm **Elsewhere** boots cleanly from `elsewhere-offline-pack-*` with illustrated stills, fonts, and audio working.
 5. Click **Share**, paste the `#mix=...` link in a new tab, and verify it restores your exact room & mix.
-6. Open **About → Send Feedback / Copy Email** and confirm `pasha.andreevski@gmail.com` works.
+6. Open **About → Offline Copy / Send Feedback** and confirm status, size, `persist()`, and `pasha.andreevski@gmail.com` work.
 
 ---
 

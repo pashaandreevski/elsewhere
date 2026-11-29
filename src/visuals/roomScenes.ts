@@ -1,4 +1,5 @@
 import { ChannelId, RoomId } from '../data/catalog';
+import { LightingModeId } from '../data/atelier';
 
 /**
  * 6 bespoke architectural-editorial illustrated room backdrops (16:9 SVG).
@@ -27,34 +28,26 @@ export const ROOM_SVGS: Record<RoomId, string> = {
           <stop offset="100%" stop-color="#211610"/>
         </linearGradient>
       </defs>
-      <!-- Outside twilight forest -->
       <rect width="1600" height="900" fill="url(#rs-sky)"/>
       <ellipse cx="1050" cy="340" rx="520" ry="220" fill="#2a4365" opacity="0.25"/>
-      <!-- Distant misty pine ridges -->
       <path d="M520 680 L590 420 L650 560 L720 350 L795 540 L870 310 L960 520 L1050 280 L1140 500 L1240 330 L1340 520 L1440 360 L1560 560 L1600 480 L1600 900 L520 900 Z" fill="#0d192b" opacity="0.72"/>
       <path d="M540 720 L630 490 L700 610 L785 430 L880 600 L975 400 L1080 590 L1190 420 L1300 610 L1410 450 L1530 620 L1600 560 L1600 900 L540 900 Z" fill="#08101c" opacity="0.88"/>
-      <!-- Architectural cedar interior frame -->
       <rect x="0" y="0" width="560" height="900" fill="url(#rs-cedar)"/>
       <rect x="1480" y="0" width="120" height="900" fill="#18120e"/>
       <rect x="560" y="0" width="920" height="82" fill="#1b140f"/>
-      <!-- Shoji / timber window mullions -->
       <rect x="560" y="82" width="20" height="630" fill="#241913"/>
       <rect x="1010" y="82" width="16" height="630" fill="#211711"/>
       <rect x="1464" y="82" width="20" height="630" fill="#241913"/>
       <rect x="560" y="420" width="920" height="12" fill="#201610" opacity="0.9"/>
-      <!-- Desk surface -->
       <polygon points="0,700 1600,700 1600,900 0,900" fill="url(#rs-desk)"/>
       <rect x="0" y="698" width="1600" height="6" fill="#6b4b35" opacity="0.55"/>
-      <!-- Minimalist brass desk lamp -->
       <ellipse cx="445" cy="726" rx="56" ry="12" fill="#1a120d"/>
       <rect x="439" y="548" width="10" height="178" rx="4" fill="#b78852"/>
       <path d="M365 556 Q444 486 523 556 Z" fill="#d3a165"/>
       <ellipse cx="444" cy="556" rx="76" ry="14" fill="#ffe7bc" opacity="0.92"/>
-      <!-- Ceramic teacup -->
       <rect x="652" y="662" width="54" height="48" rx="10" fill="#c7bdb0"/>
       <path d="M706 672 C724 672 724 698 706 698" fill="none" stroke="#b6aba0" stroke-width="6"/>
       <ellipse cx="679" cy="662" rx="27" ry="6" fill="#4b3526"/>
-      <!-- Warm brass lamp ambient glow -->
       <rect width="1600" height="900" fill="url(#rs-lamp)"/>
     </svg>
   `,
@@ -78,29 +71,23 @@ export const ROOM_SVGS: Record<RoomId, string> = {
         </linearGradient>
       </defs>
       <rect width="1600" height="900" fill="url(#ac-sky)"/>
-      <!-- Snowy alpine peaks -->
       <polygon points="560,680 790,310 1010,680" fill="#2c4468"/>
       <polygon points="790,310 855,418 815,435 790,395 752,440 732,405" fill="#d9e6f4" opacity="0.72"/>
       <polygon points="880,680 1160,250 1480,680" fill="#233858"/>
       <polygon points="1160,250 1235,380 1188,395 1160,348 1110,402 1085,365" fill="#e5eef8" opacity="0.78"/>
       <polygon points="1240,680 1480,340 1650,680" fill="#1a2c47"/>
-      <!-- Timber walls and window frame -->
       <rect x="0" y="0" width="600" height="900" fill="url(#ac-timber)"/>
       <rect x="1480" y="0" width="120" height="900" fill="#17100c"/>
       <rect x="600" y="0" width="880" height="96" fill="#1b130f"/>
       <rect x="1030" y="96" width="18" height="584" fill="#1e1510"/>
-      <!-- Stone hearth on left -->
       <rect x="130" y="340" width="380" height="390" rx="8" fill="#2d2927"/>
       <rect x="112" y="328" width="416" height="28" rx="4" fill="#463224"/>
       <path d="M210 730 L210 520 Q320 460 430 520 L430 730 Z" fill="#120c0a"/>
-      <!-- Glowing embers & flame silhouette -->
       <ellipse cx="320" cy="692" rx="82" ry="26" fill="#ff7b29" opacity="0.75"/>
       <path d="M268 690 Q296 590 322 652 Q346 570 368 690 Z" fill="#ffbe6b" opacity="0.88"/>
       <path d="M292 690 Q315 620 338 690 Z" fill="#fff0c2" opacity="0.9"/>
-      <!-- Oak floor -->
       <rect x="0" y="680" width="1600" height="220" fill="#211610"/>
       <rect x="600" y="676" width="880" height="8" fill="#5a4030" opacity="0.5"/>
-      <!-- Warm hearth radial wash -->
       <rect width="1600" height="900" fill="url(#ac-fire)"/>
     </svg>
   `,
@@ -131,20 +118,16 @@ export const ROOM_SVGS: Record<RoomId, string> = {
       <rect y="510" width="1600" height="390" fill="url(#cl-sea)"/>
       <circle cx="1152" cy="248" r="46" fill="#edf4ff" opacity="0.92"/>
       <rect width="1600" height="900" fill="url(#cl-moon)"/>
-      <!-- Shimmering moon reflection path on water -->
       <ellipse cx="1152" cy="545" rx="95" ry="6" fill="#c7e0f9" opacity="0.35"/>
       <ellipse cx="1152" cy="585" rx="130" ry="7" fill="#a8cce8" opacity="0.24"/>
       <ellipse cx="1152" cy="635" rx="165" ry="8" fill="#8bb4d6" opacity="0.16"/>
-      <!-- Minimalist concrete loft pillars -->
       <rect x="0" y="0" width="420" height="900" fill="#151921"/>
       <rect x="420" y="0" width="1180" height="68" fill="#12161d"/>
       <rect x="980" y="68" width="14" height="632" fill="#141922" opacity="0.8"/>
-      <!-- Indirect glowing oak shelf -->
       <rect x="64" y="390" width="290" height="14" rx="3" fill="#4f3928"/>
       <rect x="74" y="404" width="270" height="4" fill="#ffcf91" opacity="0.82"/>
       <rect x="64" y="510" width="290" height="14" rx="3" fill="#4f3928"/>
       <rect x="74" y="524" width="270" height="4" fill="#ffcf91" opacity="0.62"/>
-      <!-- Minimal oak desk foreground -->
       <rect x="0" y="700" width="1600" height="200" fill="#1c1917"/>
       <rect x="0" y="698" width="1600" height="6" fill="#4a4038" opacity="0.5"/>
       <rect width="1600" height="900" fill="url(#cl-shelf)"/>
@@ -166,19 +149,15 @@ export const ROOM_SVGS: Record<RoomId, string> = {
         </radialGradient>
       </defs>
       <rect width="1600" height="900" fill="url(#bc-sky)"/>
-      <!-- Glasshouse conservatory arches -->
       <path d="M120 720 L120 280 Q460 60 800 280 L800 720" fill="none" stroke="#182420" stroke-width="24"/>
       <path d="M800 720 L800 280 Q1140 60 1480 280 L1480 720" fill="none" stroke="#182420" stroke-width="24"/>
       <line x1="460" y1="168" x2="460" y2="720" stroke="#182420" stroke-width="10"/>
       <line x1="1140" y1="168" x2="1140" y2="720" stroke="#182420" stroke-width="10"/>
-      <!-- Lush silhouette botanical foliage -->
       <ellipse cx="220" cy="620" rx="180" ry="150" fill="#183024" opacity="0.9"/>
       <ellipse cx="380" cy="660" rx="140" ry="110" fill="#214030" opacity="0.85"/>
       <ellipse cx="1360" cy="590" rx="210" ry="180" fill="#162b21" opacity="0.92"/>
       <ellipse cx="1210" cy="650" rx="150" ry="110" fill="#234232" opacity="0.82"/>
-      <!-- Soft golden sunbeam polygon -->
       <polygon points="1180,0 1520,0 920,900 480,900" fill="#ffe4ad" opacity="0.09"/>
-      <!-- Warm oak conservatory table -->
       <rect x="0" y="704" width="1600" height="196" fill="#2a1f17"/>
       <rect x="0" y="700" width="1600" height="7" fill="#6d533c" opacity="0.6"/>
       <rect width="1600" height="900" fill="url(#bc-sun)"/>
@@ -200,13 +179,10 @@ export const ROOM_SVGS: Record<RoomId, string> = {
         </radialGradient>
       </defs>
       <rect width="1600" height="900" fill="url(#clb-sky)"/>
-      <!-- Sea of rose-gold dusk clouds -->
       <ellipse cx="520" cy="640" rx="340" ry="95" fill="#e5a38d" opacity="0.35"/>
       <ellipse cx="960" cy="610" rx="420" ry="110" fill="#d98c7c" opacity="0.38"/>
       <ellipse cx="1320" cy="660" rx="310" ry="90" fill="#f0b79e" opacity="0.32"/>
-      <!-- Arched timber library framing -->
       <path d="M0 0 L1600 0 L1600 900 L0 900 Z M360 720 L1240 720 L1240 380 A440 310 0 0 0 360 380 Z" fill="#1c1514" fill-rule="evenodd"/>
-      <!-- Blank book spines on left & right curved shelves (no text) -->
       <g opacity="0.72">
         <rect x="64" y="210" width="26" height="96" rx="2" fill="#5e3e38"/>
         <rect x="96" y="222" width="22" height="84" rx="2" fill="#7c5b4b"/>
@@ -214,14 +190,12 @@ export const ROOM_SVGS: Record<RoomId, string> = {
         <rect x="160" y="218" width="24" height="88" rx="2" fill="#8b6954"/>
         <rect x="190" y="212" width="28" height="94" rx="2" fill="#503a45"/>
         <rect x="52" y="306" width="210" height="12" fill="#2f221e"/>
-
         <rect x="1340" y="212" width="28" height="94" rx="2" fill="#503a45"/>
         <rect x="1374" y="204" width="30" height="102" rx="2" fill="#47505c"/>
         <rect x="1410" y="220" width="24" height="86" rx="2" fill="#8b6954"/>
         <rect x="1440" y="210" width="26" height="96" rx="2" fill="#6a453e"/>
         <rect x="1328" y="306" width="210" height="12" fill="#2f221e"/>
       </g>
-      <!-- Warm brass wall sconces -->
       <circle cx="290" cy="430" r="14" fill="#ffe1b0"/>
       <circle cx="1310" cy="430" r="14" fill="#ffe1b0"/>
       <rect width="1600" height="900" fill="url(#clb-glow)"/>
@@ -243,17 +217,13 @@ export const ROOM_SVGS: Record<RoomId, string> = {
         </radialGradient>
       </defs>
       <rect width="1600" height="900" fill="url(#zc-sky)"/>
-      <!-- Dusk moss garden hills -->
       <ellipse cx="420" cy="570" rx="460" ry="130" fill="#173028"/>
       <ellipse cx="1180" cy="560" rx="520" ry="145" fill="#142923"/>
-      <!-- Dark reflection pond -->
       <ellipse cx="780" cy="650" rx="560" ry="115" fill="#0b1821"/>
-      <!-- Glowing stone lantern -->
       <rect x="1064" y="476" width="48" height="84" rx="4" fill="#3a403f"/>
       <rect x="1074" y="492" width="28" height="32" rx="3" fill="#ffe0a3"/>
       <polygon points="1044,478 1088,444 1132,478" fill="#464d4c"/>
       <rect x="1054" y="556" width="68" height="16" rx="3" fill="#323837"/>
-      <!-- Cedar veranda foreground -->
       <rect x="0" y="730" width="1600" height="170" fill="#1e1612"/>
       <rect x="0" y="726" width="1600" height="7" fill="#543e2e" opacity="0.6"/>
       <rect x="0" y="0" width="1600" height="72" fill="#16110e"/>
@@ -275,27 +245,38 @@ interface Particle {
   maxLife: number;
 }
 
+interface StarPoint {
+  x: number;
+  y: number;
+  r: number;
+  phase: number;
+}
+
 /**
- * Audio-coupled HTML5 Canvas atmospheric weather overlay.
- * Live mixer sliders dynamically modulate rain density, wind slant, hearth embers,
- * and firelight flicker. Automatically pauses RAF when tab is hidden.
+ * Audio-coupled HTML5 Canvas atmospheric weather & Atelier lighting overlay (v2).
+ * Single RAF loop pauses cleanly when hidden or Motion: Still / prefers-reduced-motion is active.
  */
 export class RoomAtmosphereCanvas {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private roomId: RoomId = 'rainy-study';
-  private enabled = true;
+  private lightingMode: LightingModeId = 'natural';
+  private enabled: boolean;
   private rafId = 0;
   private particles: Particle[] = [];
+  private stars: StarPoint[] = [];
   private width = 1280;
   private height = 720;
   private rainLevel = 0.74;
   private windLevel = 0.18;
   private hearthLevel = 0;
   private tick = 0;
+  private lightningAlpha = 0;
+  private lightningPan = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, initialEnabled = true) {
     this.canvas = canvas;
+    this.enabled = initialEnabled;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D canvas unavailable');
     this.ctx = ctx;
@@ -303,7 +284,10 @@ export class RoomAtmosphereCanvas {
     window.addEventListener('resize', this.resize);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.seedParticles();
-    this.loop();
+    this.seedStars();
+    if (this.enabled && !document.hidden) {
+      this.loop();
+    }
   }
 
   private onVisibility = (): void => {
@@ -322,11 +306,34 @@ export class RoomAtmosphereCanvas {
     this.canvas.width = Math.floor(this.width * dpr);
     this.canvas.height = Math.floor(this.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.seedStars();
   };
+
+  private seedStars(): void {
+    this.stars = [];
+    for (let i = 0; i < 24; i++) {
+      this.stars.push({
+        x: Math.random() * this.width,
+        y: Math.random() * (this.height * 0.48),
+        r: 0.7 + Math.random() * 1.2,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
 
   public setRoom(roomId: RoomId): void {
     this.roomId = roomId;
     this.seedParticles();
+  }
+
+  public setLightingMode(mode: LightingModeId): void {
+    this.lightingMode = mode;
+  }
+
+  public triggerLightning(intensity = 0.7, pan = 0): void {
+    if (!this.enabled) return;
+    this.lightningAlpha = Math.min(0.16, Math.max(0.06, intensity * 0.16));
+    this.lightningPan = pan;
   }
 
   public setAudioLevels(mix: Record<ChannelId, number>, muted: Record<ChannelId, boolean>): void {
@@ -342,6 +349,7 @@ export class RoomAtmosphereCanvas {
         window.cancelAnimationFrame(this.rafId);
         this.rafId = 0;
       }
+      this.lightningAlpha = 0;
       this.ctx.clearRect(0, 0, this.width, this.height);
     } else if (!this.rafId && !document.hidden) {
       this.loop();
@@ -420,6 +428,93 @@ export class RoomAtmosphereCanvas {
     }
   }
 
+  private drawLightingShader(ctx: CanvasRenderingContext2D): void {
+    const w = this.width;
+    const h = this.height;
+
+    if (this.lightingMode === 'candlelight') {
+      const breath = 0.88 + Math.sin(this.tick * 0.045) * 0.07 + Math.sin(this.tick * 0.11) * 0.05;
+      const rad = ctx.createRadialGradient(w * 0.34, h * 0.68, 24, w * 0.34, h * 0.68, w * 0.48);
+      rad.addColorStop(0, `rgba(255, 178, 92, ${(0.14 * breath).toFixed(3)})`);
+      rad.addColorStop(0.55, `rgba(228, 128, 52, ${(0.06 * breath).toFixed(3)})`);
+      rad.addColorStop(1, 'rgba(255, 140, 60, 0)');
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, w, h);
+    } else if (this.lightingMode === 'golden-hour') {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const drift = Math.sin(this.tick * 0.008) * 32;
+      for (let i = 0; i < 3; i++) {
+        const x0 = w * (0.18 + i * 0.24) + drift;
+        const grad = ctx.createLinearGradient(x0, 0, x0 + w * 0.22, h);
+        grad.addColorStop(0, 'rgba(255, 214, 146, 0.09)');
+        grad.addColorStop(0.5, 'rgba(242, 162, 108, 0.045)');
+        grad.addColorStop(1, 'rgba(242, 162, 108, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(x0, 0);
+        ctx.lineTo(x0 + w * 0.11, 0);
+        ctx.lineTo(x0 + w * 0.36, h);
+        ctx.lineTo(x0 + w * 0.2, h);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (this.lightingMode === 'midnight-aurora') {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const t = this.tick * 0.011;
+      for (let band = 0; band < 2; band++) {
+        const yBase = h * (0.14 + band * 0.12);
+        const grad = ctx.createLinearGradient(0, yBase - 80, 0, yBase + h * 0.34);
+        if (band === 0) {
+          grad.addColorStop(0, 'rgba(92, 224, 184, 0)');
+          grad.addColorStop(0.45, 'rgba(92, 224, 184, 0.11)');
+          grad.addColorStop(1, 'rgba(72, 168, 214, 0)');
+        } else {
+          grad.addColorStop(0, 'rgba(156, 128, 232, 0)');
+          grad.addColorStop(0.5, 'rgba(156, 128, 232, 0.085)');
+          grad.addColorStop(1, 'rgba(84, 206, 180, 0)');
+        }
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(0, yBase);
+        for (let x = 0; x <= w; x += 64) {
+          const wave = Math.sin(x * 0.004 + t + band * 1.9) * 34 + Math.cos(x * 0.0022 - t * 0.7) * 20;
+          ctx.lineTo(x, yBase + wave);
+        }
+        ctx.lineTo(w, yBase + h * 0.34);
+        ctx.lineTo(0, yBase + h * 0.34);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Subtle twilight stars
+      for (const s of this.stars) {
+        const a = 0.14 + 0.18 * (0.5 + 0.5 * Math.sin(this.tick * 0.025 + s.phase));
+        ctx.fillStyle = `rgba(228, 245, 255, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Subtle indirect window sheet-lightning (from Distant Thunder or occasional Passing Storm)
+    if (this.lightingMode === 'passing-storm' && this.lightningAlpha <= 0.001 && this.tick % 1650 === 900) {
+      this.triggerLightning(0.55, (Math.random() - 0.5) * 0.8);
+    }
+    if (this.lightningAlpha > 0.002) {
+      const cx = w * (0.5 + this.lightningPan * 0.28);
+      const rad = ctx.createRadialGradient(cx, h * 0.22, 10, cx, h * 0.22, w * 0.6);
+      rad.addColorStop(0, `rgba(210, 230, 255, ${this.lightningAlpha.toFixed(3)})`);
+      rad.addColorStop(1, 'rgba(180, 210, 255, 0)');
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, w, h);
+      this.lightningAlpha *= 0.88;
+      if (this.lightningAlpha < 0.003) this.lightningAlpha = 0;
+    }
+  }
+
   private loop = (): void => {
     if (!this.enabled || document.hidden) {
       this.rafId = 0;
@@ -446,6 +541,8 @@ export class RoomAtmosphereCanvas {
       ctx.fillStyle = rad;
       ctx.fillRect(0, 0, this.width, this.height);
     }
+
+    this.drawLightingShader(ctx);
 
     const activeCount =
       this.roomId === 'rainy-study'
@@ -494,11 +591,13 @@ export class RoomAtmosphereCanvas {
         }
       } else {
         const color =
-          this.roomId === 'botanical-cafe'
-            ? '255, 234, 180'
-            : this.roomId === 'cloud-library'
-              ? '255, 214, 196'
-              : '216, 232, 250';
+          this.lightingMode === 'candlelight'
+            ? '255, 206, 134'
+            : this.roomId === 'botanical-cafe'
+              ? '255, 234, 180'
+              : this.roomId === 'cloud-library'
+                ? '255, 214, 196'
+                : '216, 232, 250';
         ctx.fillStyle = `rgba(${color}, ${p.alpha.toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);

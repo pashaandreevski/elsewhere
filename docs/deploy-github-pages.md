@@ -93,11 +93,11 @@ gh repo create elsewhere --public --source=. --remote=origin --push
 4. Open `https://<your-github-username>.github.io/elsewhere/`!
 
 #### Step 5 — Post-Deploy Smoke Test (2 Minutes)
-- Open the live URL in Incognito → click **Step Inside & Listen** → verify audio + video play.
-- Open DevTools → **Network** → confirm **0 404s** and **0 external requests**.
-- Toggle **Offline** in DevTools → reload the page → confirm **Elsewhere** boots cleanly from the Service Worker cache.
+- Open the live URL in Incognito → click **Step Inside & Listen** → verify audio + video play and Cache Storage has **0** `elsewhere-*` caches (opt-in offline).
+- Open **Mixer** → click **`Offline: Off`** → wait for **`Offline: Ready ✓`** (~6 MB) → confirm **0 404s** and **0 external requests** in Network.
+- Toggle **Offline** + **Disable cache** in DevTools → reload the page → confirm **Elsewhere** boots cleanly from `elsewhere-offline-pack-*` (videos fall back to illustrated stills).
 - Click **Share**, paste the `#mix=...` URL in a new tab, and confirm it restores your room & mix.
-- Click **About → Send Feedback / Copy Email** and confirm `pasha.andreevski@gmail.com` works.
+- Click **About → Offline Copy / Send Feedback** and confirm offline details and `pasha.andreevski@gmail.com` work.
 
 ---
 

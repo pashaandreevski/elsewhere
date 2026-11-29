@@ -1,4 +1,13 @@
-import { AUDIO_STEMS, CHANNELS, ChannelId } from '../data/catalog';
+import {
+  AUDIO_STEMS,
+  AtelierChannelId,
+  CHANNELS,
+  ChannelId,
+  createDefaultMix,
+  createDefaultMuted,
+  createDefaultPans,
+  isAtelierChannel,
+} from '../data/catalog';
 
 interface ChannelNodes {
   gain: GainNode;
@@ -8,60 +17,81 @@ interface ChannelNodes {
   pan: number;
 }
 
+export interface AtmosphereEvent {
+  type: 'lightning';
+  intensity: number;
+  pan: number;
+}
+
 /**
- * 100% offline Web Audio studio engine.
- * - Bundled Lyria .ogg stems (with procedural fallback) + 6 sculpted ambient layers
- * - Voice cues & completion chime strictly respect masterVolume & masterMuted
- * - Suspends AudioContext cleanly on pause to eliminate background battery drain
+ * 100% offline Web Audio studio engine (v2).
+ * - 8 core ambient channels + 4 lazily-initialized rare Atelier procedural layers
+ * - Pre-bus headroom trim + fast brickwall limiter prevents clipping across 12 layers
+ * - Voice cues & chimes strictly respect masterVolume/masterMuted and re-suspend AudioContext when paused
  */
 export class ElsewhereSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private duckGain: GainNode | null = null;
   private toneFilter: BiquadFilterNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private channels = new Map<ChannelId, ChannelNodes>();
+  private builtAtelierChannels = new Set<AtelierChannelId>();
   private intervals: number[] = [];
+  private timeouts: number[] = [];
   private isPlaying = false;
   private masterVolume = 0.78;
   private masterMuted = false;
   private tone = 0.62; // 0 = cozy warm (1100 Hz), 1 = crisp open (16500 Hz)
   private fadeTimeoutId: number | null = null;
   private suspendTimeoutId: number | null = null;
+  private chimeSuspendTimeoutId: number | null = null;
   private activeVoice: HTMLAudioElement | null = null;
+  private atmosphereListeners = new Set<(ev: AtmosphereEvent) => void>();
 
-  private pendingMix: Record<ChannelId, number> = {
+  private previewId: AtelierChannelId | null = null;
+  private previewRestoreLevel = 0;
+  private previewRestoreMuted = false;
+  private previewWasPlaying = false;
+  private previewTimerId: number | null = null;
+  private previewEndCb: (() => void) | null = null;
+  private thunderNoiseBuf: AudioBuffer | null = null;
+
+  private pendingMix: Record<ChannelId, number> = createDefaultMix({
     rain: 0.74,
-    hearth: 0,
-    ocean: 0,
     cafe: 0.12,
     wind: 0.18,
     pad: 0.48,
     hum: 0.14,
     brown: 0.24,
-  };
-  private pendingMuted: Record<ChannelId, boolean> = {
-    rain: false,
-    hearth: false,
-    ocean: false,
-    cafe: false,
-    wind: false,
-    pad: false,
-    hum: false,
-    brown: false,
-  };
-  private pendingPan: Record<ChannelId, number> = {
-    rain: -0.15,
-    hearth: -0.25,
-    ocean: 0.12,
-    cafe: 0.2,
-    wind: 0.05,
-    pad: 0,
-    hum: 0,
-    brown: 0,
-  };
+  });
+  private pendingMuted: Record<ChannelId, boolean> = createDefaultMuted();
+  private pendingPan: Record<ChannelId, number> = createDefaultPans();
 
   public get playing(): boolean {
     return this.isPlaying;
+  }
+
+  public get activePreviewId(): AtelierChannelId | null {
+    return this.previewId;
+  }
+
+  public onAtmosphereEvent(cb: (ev: AtmosphereEvent) => void): () => void {
+    this.atmosphereListeners.add(cb);
+    return () => this.atmosphereListeners.delete(cb);
+  }
+
+  private emitAtmosphere(ev: AtmosphereEvent): void {
+    this.atmosphereListeners.forEach((cb) => cb(ev));
+  }
+
+  private scheduleTimeout(fn: () => void, ms: number): number {
+    const id = window.setTimeout(() => {
+      this.timeouts = this.timeouts.filter((t) => t !== id);
+      fn();
+    }, ms);
+    this.timeouts.push(id);
+    return id;
   }
 
   private ensureContext(): AudioContext {
@@ -71,18 +101,22 @@ export class ElsewhereSoundEngine {
     const ctx = new AudioCtx();
     this.ctx = ctx;
 
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -14;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 4;
-    compressor.attack.value = 0.02;
-    compressor.release.value = 0.25;
+    // Pre-bus headroom trim prevents multi-layer bus saturation across up to 12 active stems
+    const busTrim = ctx.createGain();
+    busTrim.gain.value = 0.78;
 
     const toneFilter = ctx.createBiquadFilter();
     toneFilter.type = 'lowpass';
     toneFilter.frequency.value = this.toneToHz(this.tone);
     toneFilter.Q.value = 0.55;
     this.toneFilter = toneFilter;
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -14;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.02;
+    compressor.release.value = 0.25;
 
     const duckGain = ctx.createGain();
     duckGain.gain.value = 1;
@@ -92,21 +126,32 @@ export class ElsewhereSoundEngine {
     masterGain.gain.value = 0.0001;
     this.masterGain = masterGain;
 
+    // Fast brickwall safety limiter immediately before destination to catch sharp crackle/chime transients
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1.5;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.08;
+    this.limiter = limiter;
+
+    busTrim.connect(toneFilter);
     toneFilter.connect(compressor);
     compressor.connect(duckGain);
     duckGain.connect(masterGain);
-    masterGain.connect(ctx.destination);
+    masterGain.connect(limiter);
+    limiter.connect(ctx.destination);
 
     for (const def of CHANNELS) {
       const gain = ctx.createGain();
       const panner = ctx.createStereoPanner();
-      const level = this.pendingMix[def.id] ?? 0;
-      const muted = this.pendingMuted[def.id] ?? false;
-      const pan = this.pendingPan[def.id] ?? 0;
+      const level = this.safeUnit(this.pendingMix[def.id]);
+      const muted = Boolean(this.pendingMuted[def.id]);
+      const pan = this.safePan(this.pendingPan[def.id]);
       gain.gain.value = muted ? 0 : this.curve(level);
       panner.pan.value = pan;
       gain.connect(panner);
-      panner.connect(toneFilter);
+      panner.connect(busTrim);
       this.channels.set(def.id, { gain, panner, level, muted, pan });
     }
 
@@ -123,17 +168,52 @@ export class ElsewhereSoundEngine {
     );
     this.buildBrownNoise(ctx, this.channels.get('brown')!.gain);
 
+    // Lazily initialize any Atelier channel already non-zero in persisted state
+    for (const id of ['vinyl', 'chimes', 'crickets', 'thunder'] as AtelierChannelId[]) {
+      if ((this.pendingMix[id] ?? 0) > 0.01) {
+        this.ensureAtelierChannelBuilt(id);
+      }
+    }
+
     return ctx;
   }
 
+  private ensureAtelierChannelBuilt(id: AtelierChannelId): void {
+    if (!this.ctx || this.builtAtelierChannels.has(id)) return;
+    const node = this.channels.get(id);
+    if (!node) return;
+    this.builtAtelierChannels.add(id);
+    switch (id) {
+      case 'vinyl':
+        this.buildVinyl(this.ctx, node.gain);
+        break;
+      case 'chimes':
+        this.buildChimes(this.ctx, node.gain);
+        break;
+      case 'crickets':
+        this.buildCrickets(this.ctx, node.gain);
+        break;
+      case 'thunder':
+        this.buildThunder(this.ctx, node.gain);
+        break;
+    }
+  }
+
+  private safeUnit(v: number): number {
+    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+  }
+
+  private safePan(v: number): number {
+    return Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+  }
+
   private curve(v: number): number {
-    const clamped = Math.max(0, Math.min(1, v));
+    const clamped = this.safeUnit(v);
     return clamped * clamped * 0.95;
   }
 
   private toneToHz(t: number): number {
-    // 0 -> 1100 Hz (ultra warm cozy), 1 -> 16500 Hz (crisp open)
-    return 1100 * Math.pow(15, Math.max(0, Math.min(1, t)));
+    return 1100 * Math.pow(15, this.safeUnit(t));
   }
 
   private createNoiseBuffer(ctx: AudioContext, seconds: number, kind: 'white' | 'pink' | 'brown'): AudioBuffer {
@@ -161,7 +241,6 @@ export class ElsewhereSoundEngine {
           data[i] = lastOut * 2.4;
         }
       }
-      // Equal-power crossfade over 1.2s at loop boundary to hide seams
       const fade = Math.min(Math.floor(ctx.sampleRate * 1.2), Math.floor(length / 4));
       for (let i = 0; i < fade; i++) {
         const angle = (i / fade) * (Math.PI / 2);
@@ -188,7 +267,6 @@ export class ElsewhereSoundEngine {
     lp.type = 'lowpass';
     lp.frequency.value = 4800;
 
-    // Gentle non-periodic intensity drift
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.043;
     const lfoGain = ctx.createGain();
@@ -218,7 +296,7 @@ export class ElsewhereSoundEngine {
 
     const crackleBuf = this.createNoiseBuffer(ctx, 2, 'white');
     const id = window.setInterval(() => {
-      if (!this.isPlaying || !this.ctx || document.hidden) return;
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
       const ch = this.channels.get('hearth');
       if (!ch || ch.muted || ch.level < 0.04) return;
       if (Math.random() > 0.36) return;
@@ -250,7 +328,6 @@ export class ElsewhereSoundEngine {
     const swellGain = ctx.createGain();
     swellGain.gain.value = 0.48;
 
-    // Dual prime-ratio LFOs so surf never sounds metronomic
     const lfo1 = ctx.createOscillator();
     lfo1.frequency.value = 0.071;
     const g1 = ctx.createGain();
@@ -279,7 +356,6 @@ export class ElsewhereSoundEngine {
   }
 
   private buildCafe(ctx: AudioContext, dest: GainNode): void {
-    // Warm, organic distant room murmur (no harsh synthetic beeps)
     const pink = this.loopBuffer(ctx, this.createNoiseBuffer(ctx, 19, 'pink'));
     const bp1 = ctx.createBiquadFilter();
     bp1.type = 'bandpass';
@@ -362,7 +438,6 @@ export class ElsewhereSoundEngine {
       })
       .then((buf) => ctx.decodeAudioData(buf))
       .then((decoded) => {
-        // Equal-power dual-deck crossfade loop so stem boundaries are invisible
         const dur = decoded.duration;
         const fade = Math.min(3.0, dur / 5);
         const stepMs = Math.max(2000, Math.floor((dur - fade) * 1000));
@@ -406,7 +481,7 @@ export class ElsewhereSoundEngine {
     let step = 0;
 
     const playChord = () => {
-      if (!this.isPlaying || !this.ctx) return;
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running') return;
       const ch = this.channels.get('pad');
       if (!ch || ch.muted || ch.level < 0.02) return;
       const now = ctx.currentTime;
@@ -437,11 +512,10 @@ export class ElsewhereSoundEngine {
 
     const id = window.setInterval(playChord, 6200);
     this.intervals.push(id);
-    window.setTimeout(playChord, 120);
+    this.scheduleTimeout(playChord, 120);
   }
 
   private buildDeepHum(ctx: AudioContext, dest: GainNode): void {
-    // True stereo binaural channel merger (136.1 Hz Left / 140.1 Hz Right = 4 Hz gentle theta)
     const merger = ctx.createChannelMerger(2);
     const oscL = ctx.createOscillator();
     const oscR = ctx.createOscillator();
@@ -474,6 +548,289 @@ export class ElsewhereSoundEngine {
     g.connect(dest);
   }
 
+  /**
+   * Atelier Layer 1: Vinyl Crackle — single seamless 10s pre-baked stereo buffer
+   * Zero setInterval churn, works continuously in background tabs.
+   */
+  private buildVinyl(ctx: AudioContext, dest: GainNode): void {
+    const seconds = 10;
+    const sr = ctx.sampleRate;
+    const length = Math.floor(sr * seconds);
+    const buf = ctx.createBuffer(2, length, sr);
+
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < length; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + w * 0.029;
+        b1 = 0.985 * b1 + w * 0.032;
+        b2 = 0.950 * b2 + w * 0.048;
+        // Subtle 33.33 RPM platter warmth modulation (0.555 Hz)
+        const rpmMod = 0.88 + 0.12 * Math.sin((2 * Math.PI * 0.555 * i) / sr + ch * 0.4);
+        data[i] = (b0 + b1 + b2) * 0.14 * rpmMod;
+      }
+
+      // Bake gentle micro-dust ticks and warm analog pops
+      const tickCount = 68;
+      for (let t = 0; t < tickCount; t++) {
+        const pos = Math.floor(Math.random() * (length - 400));
+        const isWarmPop = Math.random() < 0.22;
+        const amp = isWarmPop ? 0.16 + Math.random() * 0.14 : 0.06 + Math.random() * 0.1;
+        const decaySamples = isWarmPop ? Math.floor(sr * 0.0045) : Math.floor(sr * 0.0014);
+        for (let k = 0; k < decaySamples && pos + k < length; k++) {
+          const env = Math.exp((-k / decaySamples) * 4.5);
+          const wave = isWarmPop ? Math.sin((2 * Math.PI * 320 * k) / sr) : (Math.random() * 2 - 1);
+          data[pos + k] += wave * amp * env;
+        }
+      }
+
+      // Equal-power loop crossfade (1.2s)
+      const fade = Math.min(Math.floor(sr * 1.2), Math.floor(length / 4));
+      for (let i = 0; i < fade; i++) {
+        const angle = (i / fade) * (Math.PI / 2);
+        data[i] = data[i] * Math.sin(angle) + data[length - fade + i] * Math.cos(angle);
+      }
+    }
+
+    const src = this.loopBuffer(ctx, buf);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1100;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 6800;
+    const g = ctx.createGain();
+    g.gain.value = 0.55;
+
+    src.connect(hp);
+    hp.connect(lp);
+    lp.connect(g);
+    g.connect(dest);
+  }
+
+  /**
+   * Atelier Layer 2: Temple Wind Chimes — D-major pentatonic brass fūrin harmonics
+   */
+  private triggerChimeCluster(ctx: AudioContext, dest: GainNode): void {
+    const scale = [587.33, 659.25, 739.99, 880.0, 987.77, 1174.66];
+    const count = 2 + Math.floor(Math.random() * 3);
+    const now = ctx.currentTime;
+
+    for (let i = 0; i < count; i++) {
+      const freq = scale[Math.floor(Math.random() * scale.length)];
+      const onset = now + i * (0.24 + Math.random() * 0.34);
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = (Math.random() - 0.5) * 0.85;
+      panner.connect(dest);
+
+      const partials: Array<[number, number, number]> = [
+        [freq, 0.068, 3.2],
+        [freq + 1.15, 0.032, 2.9],
+        [freq * 2.756, 0.018, 1.25],
+        [freq * 5.404, 0.006, 0.38],
+      ];
+
+      for (const [f, peak, decay] of partials) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, onset);
+        g.gain.linearRampToValueAtTime(peak, onset + 0.014);
+        g.gain.exponentialRampToValueAtTime(0.0001, onset + decay);
+        osc.connect(g);
+        g.connect(panner);
+        osc.start(onset);
+        osc.stop(onset + decay + 0.05);
+      }
+    }
+  }
+
+  private buildChimes(ctx: AudioContext, dest: GainNode): void {
+    const id = window.setInterval(() => {
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      const ch = this.channels.get('chimes');
+      if (!ch || ch.muted || ch.level < 0.03) return;
+      if (Math.random() > 0.42) return;
+      this.triggerChimeCluster(ctx, dest);
+    }, 3400);
+    this.intervals.push(id);
+  }
+
+  /**
+   * Atelier Layer 3: Night Crickets — dual-colony softly filtered meadow stridulation
+   */
+  private buildCrickets(ctx: AudioContext, dest: GainNode): void {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 5100;
+    lp.connect(dest);
+
+    const triggerColony = (baseFreq: number, panVal: number) => {
+      const now = ctx.currentTime;
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = panVal;
+      panner.connect(lp);
+
+      const chirps = 3 + Math.floor(Math.random() * 2);
+      for (let c = 0; c < chirps; c++) {
+        const chirpStart = now + c * 0.52;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = baseFreq + (Math.random() - 0.5) * 45;
+        g.gain.setValueAtTime(0.0001, chirpStart);
+        for (let p = 0; p < 4; p++) {
+          const ps = chirpStart + p * 0.042;
+          g.gain.linearRampToValueAtTime(0.026, ps + 0.008);
+          g.gain.linearRampToValueAtTime(0.0001, ps + 0.032);
+        }
+        osc.connect(g);
+        g.connect(panner);
+        osc.start(chirpStart);
+        osc.stop(chirpStart + 0.22);
+      }
+    };
+
+    const id = window.setInterval(() => {
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      const ch = this.channels.get('crickets');
+      if (!ch || ch.muted || ch.level < 0.03) return;
+      if (Math.random() < 0.55) triggerColony(4180, -0.45);
+      if (Math.random() < 0.45) {
+        this.scheduleTimeout(() => {
+          if (this.isPlaying && this.ctx?.state === 'running' && !document.hidden) {
+            triggerColony(4460, 0.48);
+          }
+        }, 850);
+      }
+    }, 3600);
+    this.intervals.push(id);
+  }
+
+  /**
+   * Atelier Layer 4: Distant Thunder — horizon rumbles + speed-of-sound lightning event bus
+   */
+  private triggerThunderCell(ctx: AudioContext, dest: GainNode, immediate = false): void {
+    if (!this.thunderNoiseBuf) {
+      this.thunderNoiseBuf = this.createNoiseBuffer(ctx, 6, 'brown');
+    }
+    const panVal = (Math.random() - 0.5) * 1.1;
+    const intensity = 0.52 + Math.random() * 0.42;
+    this.emitAtmosphere({ type: 'lightning', intensity, pan: panVal });
+
+    const delaySec = immediate ? 0.35 : 0.9 + Math.random() * 1.1;
+    const onset = ctx.currentTime + delaySec;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.thunderNoiseBuf;
+    src.loop = true;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 36;
+    hp.Q.value = 0.7;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(240, onset);
+    lp.frequency.exponentialRampToValueAtTime(92, onset + 2.8);
+    lp.Q.value = 1.25;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, onset);
+    env.gain.linearRampToValueAtTime(0.32 * intensity, onset + 0.35);
+    env.gain.linearRampToValueAtTime(0.16 * intensity, onset + 1.45);
+    env.gain.linearRampToValueAtTime(0.24 * intensity, onset + 2.25);
+    env.gain.exponentialRampToValueAtTime(0.0001, onset + 5.8);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = panVal;
+
+    src.connect(hp);
+    hp.connect(lp);
+    lp.connect(env);
+    env.connect(panner);
+    panner.connect(dest);
+    src.start(onset);
+    src.stop(onset + 6.0);
+  }
+
+  private buildThunder(ctx: AudioContext, dest: GainNode): void {
+    const id = window.setInterval(() => {
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      const ch = this.channels.get('thunder');
+      if (!ch || ch.muted || ch.level < 0.03) return;
+      if (Math.random() > 0.38) return;
+      this.triggerThunderCell(ctx, dest, false);
+    }, 7500);
+    this.intervals.push(id);
+  }
+
+  /**
+   * 12-second live audition for any locked Atelier sound layer inside the Shop.
+   */
+  public async previewAtelierChannel(
+    id: AtelierChannelId,
+    durationMs = 12000,
+    onEnd?: () => void
+  ): Promise<void> {
+    this.stopPreview();
+    const ctx = this.ensureContext();
+    this.ensureAtelierChannelBuilt(id);
+
+    this.previewId = id;
+    this.previewRestoreLevel = this.pendingMix[id] ?? 0;
+    this.previewRestoreMuted = this.pendingMuted[id] ?? false;
+    this.previewWasPlaying = this.isPlaying;
+    this.previewEndCb = onEnd ?? null;
+
+    if (!this.isPlaying) {
+      await this.play();
+    } else if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    const ch = this.channels.get(id);
+    if (ch) {
+      ch.muted = false;
+      ch.level = 0.72;
+      ch.gain.gain.setTargetAtTime(this.curve(0.72), ctx.currentTime, 0.12);
+      if (id === 'chimes') this.triggerChimeCluster(ctx, ch.gain);
+      if (id === 'thunder') this.triggerThunderCell(ctx, ch.gain, true);
+    }
+
+    this.previewTimerId = window.setTimeout(() => {
+      this.stopPreview();
+    }, durationMs);
+  }
+
+  public stopPreview(): void {
+    if (this.previewTimerId !== null) {
+      window.clearTimeout(this.previewTimerId);
+      this.previewTimerId = null;
+    }
+    const id = this.previewId;
+    const cb = this.previewEndCb;
+    this.previewId = null;
+    this.previewEndCb = null;
+
+    if (id && this.ctx) {
+      const ch = this.channels.get(id);
+      if (ch) {
+        ch.level = this.previewRestoreLevel;
+        ch.muted = this.previewRestoreMuted;
+        const target = ch.muted ? 0 : this.curve(ch.level);
+        ch.gain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
+      }
+      if (!this.previewWasPlaying && this.isPlaying) {
+        this.pause();
+      }
+    }
+    cb?.();
+  }
+
   public async play(): Promise<void> {
     if (this.fadeTimeoutId !== null) {
       window.clearTimeout(this.fadeTimeoutId);
@@ -482,6 +839,10 @@ export class ElsewhereSoundEngine {
     if (this.suspendTimeoutId !== null) {
       window.clearTimeout(this.suspendTimeoutId);
       this.suspendTimeoutId = null;
+    }
+    if (this.chimeSuspendTimeoutId !== null) {
+      window.clearTimeout(this.chimeSuspendTimeoutId);
+      this.chimeSuspendTimeoutId = null;
     }
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') {
@@ -509,7 +870,6 @@ export class ElsewhereSoundEngine {
     this.masterGain.gain.cancelScheduledValues(now);
     this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
     this.masterGain.gain.linearRampToValueAtTime(0.0001, now + 0.45);
-    // Suspend AudioContext after ramp completes so idle CPU/battery is zero
     this.suspendTimeoutId = window.setTimeout(() => {
       if (!this.isPlaying && this.ctx && this.ctx.state === 'running') {
         void this.ctx.suspend();
@@ -528,7 +888,7 @@ export class ElsewhereSoundEngine {
   }
 
   public setMasterVolume(val: number): void {
-    this.masterVolume = Math.max(0, Math.min(1, val));
+    this.masterVolume = this.safeUnit(val);
     if (this.ctx && this.masterGain && this.isPlaying && !this.masterMuted) {
       this.masterGain.gain.setTargetAtTime(Math.max(0.0001, this.masterVolume), this.ctx.currentTime, 0.05);
     }
@@ -549,15 +909,18 @@ export class ElsewhereSoundEngine {
   }
 
   public setTone(val: number): void {
-    this.tone = Math.max(0, Math.min(1, val));
+    this.tone = this.safeUnit(val);
     if (this.ctx && this.toneFilter) {
       this.toneFilter.frequency.setTargetAtTime(this.toneToHz(this.tone), this.ctx.currentTime, 0.08);
     }
   }
 
   public setChannelLevel(id: ChannelId, val: number): void {
-    const clamped = Math.max(0, Math.min(1, val));
+    const clamped = this.safeUnit(val);
     this.pendingMix[id] = clamped;
+    if (clamped > 0.01 && isAtelierChannel(id) && this.ctx) {
+      this.ensureAtelierChannelBuilt(id);
+    }
     const ch = this.channels.get(id);
     if (ch && this.ctx) {
       ch.level = clamped;
@@ -577,7 +940,7 @@ export class ElsewhereSoundEngine {
   }
 
   public setChannelPan(id: ChannelId, pan: number): void {
-    const clamped = Math.max(-1, Math.min(1, pan));
+    const clamped = this.safePan(pan);
     this.pendingPan[id] = clamped;
     const ch = this.channels.get(id);
     if (ch && this.ctx) {
@@ -603,6 +966,18 @@ export class ElsewhereSoundEngine {
     }, seconds * 1000);
   }
 
+  private scheduleChimeSuspend(afterMs = 2700): void {
+    if (this.chimeSuspendTimeoutId !== null) {
+      window.clearTimeout(this.chimeSuspendTimeoutId);
+    }
+    this.chimeSuspendTimeoutId = window.setTimeout(() => {
+      this.chimeSuspendTimeoutId = null;
+      if (!this.isPlaying && this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend();
+      }
+    }, afterMs);
+  }
+
   public playCompletionChime(): void {
     if (this.masterMuted || this.masterVolume <= 0.01) return;
     const ctx = this.ensureContext();
@@ -611,6 +986,7 @@ export class ElsewhereSoundEngine {
     }
     const now = ctx.currentTime;
     const scale = Math.max(0.05, this.masterVolume);
+    const target = this.limiter ?? ctx.destination;
     [523.25, 659.25, 783.99].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -621,10 +997,42 @@ export class ElsewhereSoundEngine {
       g.gain.linearRampToValueAtTime(0.11 * scale, start + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0001, start + 2.2);
       osc.connect(g);
-      g.connect(ctx.destination);
+      g.connect(target);
       osc.start(start);
       osc.stop(start + 2.3);
     });
+    if (!this.isPlaying) {
+      this.scheduleChimeSuspend(2800);
+    }
+  }
+
+  public playSealChime(): void {
+    if (this.masterMuted || this.masterVolume <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const now = ctx.currentTime;
+    const scale = Math.max(0.05, this.masterVolume);
+    const target = this.limiter ?? ctx.destination;
+    // Soft bronze temple bell fifth (D5 + A5)
+    [587.33, 880.0].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = now + idx * 0.11;
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(0.085 * scale, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + 1.8);
+      osc.connect(g);
+      g.connect(target);
+      osc.start(start);
+      osc.stop(start + 1.9);
+    });
+    if (!this.isPlaying) {
+      this.scheduleChimeSuspend(2200);
+    }
   }
 
   public stopVoiceCue(): void {
@@ -664,9 +1072,25 @@ export class ElsewhereSoundEngine {
   }
 
   public dispose(): void {
+    this.stopPreview();
     this.stopVoiceCue();
+    if (this.chimeSuspendTimeoutId !== null) {
+      window.clearTimeout(this.chimeSuspendTimeoutId);
+      this.chimeSuspendTimeoutId = null;
+    }
+    if (this.suspendTimeoutId !== null) {
+      window.clearTimeout(this.suspendTimeoutId);
+      this.suspendTimeoutId = null;
+    }
+    if (this.fadeTimeoutId !== null) {
+      window.clearTimeout(this.fadeTimeoutId);
+      this.fadeTimeoutId = null;
+    }
     this.intervals.forEach((id) => window.clearInterval(id));
     this.intervals = [];
+    this.timeouts.forEach((id) => window.clearTimeout(id));
+    this.timeouts = [];
+    this.atmosphereListeners.clear();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

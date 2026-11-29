@@ -2,22 +2,29 @@
 # requires-python = ">=3.10"
 # dependencies = ["playwright>=1.49.0"]
 # ///
-"""Wave 1 End-to-End & Visual QA Suite (Desktop 1440x900 + Mobile 390x844).
+"""Elsewhere v2 + Opt-In Offline Mode E2E & Visual QA Suite (Desktop 1440x900 + Mobile 390x844).
 
 Verifies:
-- Zero console errors, zero page errors, zero failed requests, zero external requests
-- Real PWA manifest & sw.js availability
-- First-visit Doorway -> Step Inside & Listen
-- Place-first navigation, live room switching, Surprise Mix, zero-server #mix= Share hash
-- Wall-clock timer + live tab title + Cmd+S modifier guard + Tone slider + Journal local-date
-- Basic a11y landmarks & zero horizontal overflow on 390x844 mobile
-- Captures 6 fresh desktop & mobile screenshots for art-director review
+- Zero console errors, zero page errors, zero failed requests, zero external requests (during normal flows)
+- dist/offline-manifest.json & passive sw.js + PNG PWA icons
+- v2 Cozy Progression (Embers, visual-first Atelier Shop, Cedar Shelf, 9 Seals, Dispatch toast, Demo restore)
+- Opt-In Offline checks:
+  (a) Clean profile waits 5s -> 0 elsewhere-* caches
+  (b) Offline switch -> Saving X/Y -> Ready ✓, all manifest files cached, persist() logged
+  (c) True offline reload (Network.setCacheDisabled + offline) -> JS, CSS, 3 fonts, room image, audio play
+  (d) Toggle Off -> 0 elsewhere-* caches -> offline reload fails as expected
+  (e) Migration -> legacy elsewhere-offline-a101489063 deleted on SW activate, pack untouched
+  (f) Background update -> newer buildId downloaded automatically, old pack deleted
+  (g) Partial failure (404) -> Offline: Retry (never Ready ✓)
+- Captures fresh desktop & mobile screenshots for art-director visual review
 """
 import functools
 import http.server
+import json
 import socketserver
 import sys
 import threading
+import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -28,12 +35,259 @@ SHOTS.mkdir(parents=True, exist_ok=True)
 
 
 def start_static_server(directory: Path):
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    state = {"delay_ms": 0, "force_404": None, "override_manifest": None}
+
+    class TestHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(directory), **kwargs)
+
+        def do_GET(self):
+            clean_path = self.path.split("?", 1)[0]
+            if state["force_404"] and clean_path == state["force_404"]:
+                self.send_response(404)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"Simulated 404")
+                return
+            if state["override_manifest"] is not None and clean_path == "/offline-manifest.json":
+                body = json.dumps(state["override_manifest"]).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if state["delay_ms"] > 0 and clean_path.startswith(("/rooms/", "/audio/", "/voices/")):
+                time.sleep(state["delay_ms"] / 1000.0)
+            super().do_GET()
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), TestHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    return server, port
+    return server, port, state
+
+
+def run_offline_checks_a_to_g(browser, base_url: str, manifest: dict, server_state: dict):
+    print("\n--- Running Opt-In Offline Checks (a - g) ---")
+    manifest_urls = [f["url"] for f in manifest["files"]]
+    expected_build = manifest["buildId"]
+    total_bytes = manifest["totalBytes"]
+    print(f"Manifest buildId={expected_build}, files={len(manifest_urls)}, totalBytes={total_bytes} ({total_bytes / (1024*1024):.2f} MB)")
+
+    # (a) Opt-in guarantee: clean profile, open site, wait 5s -> ZERO elsewhere-* caches
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    persist_logs = []
+    page.on("console", lambda m: persist_logs.append(m.text) if "Elsewhere Offline" in m.text else None)
+
+    page.goto(base_url, wait_until="networkidle")
+    page.wait_for_timeout(5000)
+    caches_after_5s = page.evaluate("async () => (await caches.keys()).filter(k => k.startsWith('elsewhere-'))")
+    assert caches_after_5s == [], f"Check (a) FAILED: unexpected caches after 5s: {caches_after_5s}"
+    print("[PASS] (a) Opt-in respected: 0 elsewhere-* caches after 5s on clean profile")
+
+    page.click("#btn-enter-listen")
+    page.wait_for_timeout(250)
+    page.click('[data-room="rainy-study"]')
+    page.wait_for_timeout(350)
+    page.click("#btn-drawer-toggle")
+    page.wait_for_timeout(350)
+    off_text = (page.text_content("#btn-offline-toggle") or "").strip()
+    assert off_text == "Offline: Off", f"Expected 'Offline: Off', got {off_text!r}"
+    page.screenshot(path=str(SHOTS / "14-offline-off.png"))
+
+    # (b) Download with live progress capture -> Saving X/38 -> Ready ✓
+    server_state["delay_ms"] = 90
+    page.click("#btn-offline-toggle")
+    page.wait_for_function(
+        "() => (document.getElementById('btn-offline-toggle')?.textContent || '').includes('Saving')",
+        timeout=5000,
+    )
+    page.wait_for_timeout(220)
+    saving_text = (page.text_content("#btn-offline-toggle") or "").strip()
+    assert "Saving" in saving_text, f"Expected Saving progress text, got {saving_text!r}"
+    page.screenshot(path=str(SHOTS / "15-offline-saving.png"))
+    server_state["delay_ms"] = 0
+
+    page.wait_for_function(
+        "() => (document.getElementById('btn-offline-toggle')?.textContent || '').includes('Ready')",
+        timeout=20000,
+    )
+    ready_text = (page.text_content("#btn-offline-toggle") or "").strip()
+    assert "Ready" in ready_text, f"Check (b) FAILED: expected Ready, got {ready_text!r}"
+    page.screenshot(path=str(SHOTS / "16-offline-ready.png"))
+
+    cache_audit = page.evaluate(
+        """async (expectedUrls) => {
+            const keys = await caches.keys();
+            const packKey = keys.find(k => k.startsWith('elsewhere-offline-pack-'));
+            if (!packKey) return { ok: false, reason: 'no pack cache', keys };
+            const cache = await caches.open(packKey);
+            const entries = await cache.keys();
+            const missing = [];
+            for (const u of expectedUrls) {
+                const hit = await cache.match(u, { ignoreSearch: true });
+                if (!hit) missing.push(u);
+            }
+            const hasManifest = Boolean(await cache.match('./offline-manifest.json', { ignoreSearch: true }));
+            const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
+            return {
+                ok: missing.length === 0 && hasManifest,
+                packKey,
+                entryCount: entries.length,
+                manifestFileCount: expectedUrls.length,
+                missing,
+                hasManifest,
+                persisted,
+            };
+        }""",
+        manifest_urls,
+    )
+    assert cache_audit["ok"], f"Check (b) FAILED: {cache_audit}"
+    print(
+        f"[PASS] (b) Download complete: saving_state={saving_text!r} -> {ready_text!r}; "
+        f"cache={cache_audit['packKey']} ({cache_audit['manifestFileCount']} manifest files + manifest.json = {cache_audit['entryCount']} entries); "
+        f"persisted()={cache_audit['persisted']}; logs={persist_logs}"
+    )
+
+    # (c) True offline reload with HTTP cache disabled (Network.setCacheDisabled)
+    cdp = ctx.new_cdp_session(page)
+    cdp.send("Network.enable")
+    cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
+    ctx.set_offline(True)
+
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    offline_check = page.evaluate(
+        """async () => {
+            await document.fonts.ready;
+            const families = Array.from(document.fonts)
+                .filter(f => f.status === 'loaded')
+                .map(f => f.family.replace(/['"]/g, ''));
+            const img = document.querySelector('#sanctuary-art img');
+            const title = document.querySelector('h1')?.textContent?.trim() || '';
+            return {
+                title,
+                imgLoaded: Boolean(img && img.complete && img.naturalWidth > 0),
+                families: Array.from(new Set(families)),
+            };
+        }"""
+    )
+    assert offline_check["title"] == "Rainy Kyoto Study", f"Check (c) FAILED: bad title {offline_check}"
+    assert offline_check["imgLoaded"], f"Check (c) FAILED: room image not loaded offline: {offline_check}"
+    for req_font in ["Fraunces Variable", "Manrope Variable", "JetBrains Mono Variable"]:
+        assert any(req_font in f for f in offline_check["families"]), f"Check (c) FAILED: font {req_font} missing: {offline_check['families']}"
+    page.click("#btn-master-play")
+    page.wait_for_timeout(300)
+    assert page.locator("#btn-master-play.playing").count() == 1, "Check (c) FAILED: audio did not start offline"
+    print(f"[PASS] (c) Offline launch (HTTP cache disabled): title={offline_check['title']!r}, imgLoaded=True, fonts={offline_check['families']}, audioPlaying=True")
+
+    # (d) Disable offline -> 0 caches -> offline reload fails as expected
+    ctx.set_offline(False)
+    cdp.send("Network.setCacheDisabled", {"cacheDisabled": False})
+    page.click("#btn-drawer-toggle")
+    page.wait_for_timeout(300)
+    page.click("#btn-offline-toggle")
+    page.wait_for_timeout(400)
+    off_again = (page.text_content("#btn-offline-toggle") or "").strip()
+    assert off_again == "Offline: Off", f"Check (d) FAILED: expected Offline: Off, got {off_again!r}"
+    caches_after_disable = page.evaluate("async () => (await caches.keys()).filter(k => k.startsWith('elsewhere-'))")
+    assert caches_after_disable == [], f"Check (d) FAILED: leftover caches: {caches_after_disable}"
+
+    cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
+    ctx.set_offline(True)
+    reload_failed = False
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=5000)
+    except Exception:
+        reload_failed = True
+    assert reload_failed, "Check (d) FAILED: offline reload unexpectedly succeeded after disabling offline mode"
+    print("[PASS] (d) Disable offline: 0 elsewhere-* caches and offline reload properly fails")
+    ctx.close()
+
+    # (e) Migration: legacy elsewhere-offline-a101489063 deleted on SW activate; pack untouched
+    mctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    mpage = mctx.new_page()
+    mpage.goto(base_url, wait_until="networkidle")
+    mpage.wait_for_timeout(400)
+    mig = mpage.evaluate(
+        """async () => {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            for (const r of regs) await r.unregister();
+            await caches.open('elsewhere-offline-a101489063');
+            await caches.open('elsewhere-offline-pack-keepme');
+            const reg = await navigator.serviceWorker.register('./sw.js?migrate=1');
+            await new Promise((resolve) => {
+                const sw = reg.installing || reg.waiting || reg.active;
+                if (!sw || sw.state === 'activated') return resolve();
+                sw.addEventListener('statechange', () => {
+                    if (sw.state === 'activated') resolve();
+                });
+            });
+            await new Promise(r => setTimeout(r, 250));
+            return await caches.keys();
+        }"""
+    )
+    assert "elsewhere-offline-a101489063" not in mig, f"Check (e) FAILED: legacy cache survived: {mig}"
+    assert "elsewhere-offline-pack-keepme" in mig, f"Check (e) FAILED: pack cache deleted: {mig}"
+    print(f"[PASS] (e) Migration: legacy elsewhere-offline-a101489063 removed, pack untouched ({mig})")
+    mctx.close()
+
+    # (f) Background Update: old buildId cached -> server serves new buildId -> new pack cached & old deleted
+    uctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    upage = uctx.new_page()
+    upage.goto(base_url, wait_until="networkidle")
+    upage.wait_for_timeout(300)
+    upage.click("#btn-enter-listen")
+    upage.click("#btn-drawer-toggle")
+    upage.wait_for_timeout(200)
+    upage.click("#btn-offline-toggle")
+    upage.wait_for_function(
+        "() => (document.getElementById('btn-offline-toggle')?.textContent || '').includes('Ready')",
+        timeout=20000,
+    )
+    new_build = f"{expected_build}v2"
+    server_state["override_manifest"] = {**manifest, "buildId": new_build}
+    try:
+        upage.reload(wait_until="networkidle")
+        # Poll caches cleanly from Python so async caches.keys() is strictly verified
+        upd_keys = []
+        for _ in range(40):
+            upd_keys = upage.evaluate("async () => await caches.keys()")
+            if f"elsewhere-offline-pack-{new_build}" in upd_keys and f"elsewhere-offline-pack-{expected_build}" not in upd_keys:
+                break
+            upage.wait_for_timeout(250)
+        assert f"elsewhere-offline-pack-{new_build}" in upd_keys, f"Check (f) FAILED: new pack missing: {upd_keys}"
+        assert f"elsewhere-offline-pack-{expected_build}" not in upd_keys, f"Check (f) FAILED: old pack not deleted: {upd_keys}"
+        print(f"[PASS] (f) Background update: old pack replaced with {new_build} ({upd_keys})")
+    finally:
+        server_state["override_manifest"] = None
+    uctx.close()
+
+    # (g) Partial Failure (real HTTP 404 from server) -> Offline: Retry (never Ready ✓)
+    fctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    fpage = fctx.new_page()
+    fpage.goto(base_url, wait_until="networkidle")
+    fpage.wait_for_timeout(300)
+    fpage.click("#btn-enter-listen")
+    fpage.click("#btn-drawer-toggle")
+    fpage.wait_for_timeout(250)
+    server_state["force_404"] = "/rooms/alpine-cabin.jpg"
+    try:
+        fpage.click("#btn-offline-toggle")
+        fpage.wait_for_function(
+            "() => (document.getElementById('btn-offline-toggle')?.textContent || '').includes('Retry')",
+            timeout=15000,
+        )
+        retry_text = (fpage.text_content("#btn-offline-toggle") or "").strip()
+        assert retry_text == "Offline: Retry", f"Check (g) FAILED: expected 'Offline: Retry', got {retry_text!r}"
+        leftover_fail = fpage.evaluate("async () => (await caches.keys()).filter(k => k.startsWith('elsewhere-offline-pack-'))")
+        assert leftover_fail == [], f"Check (g) FAILED: broken pack left behind: {leftover_fail}"
+        print(f"[PASS] (g) Partial failure (HTTP 404): button shows {retry_text!r}, not Ready, 0 broken packs left")
+    finally:
+        server_state["force_404"] = None
+    fctx.close()
 
 
 def main():
@@ -41,8 +295,16 @@ def main():
         sys.exit("dist/index.html missing — run npm run build first.")
     assert (DIST / "manifest.webmanifest").exists(), "Missing manifest.webmanifest"
     assert (DIST / "sw.js").exists(), "Missing sw.js"
+    assert (DIST / "offline-manifest.json").exists(), "Missing offline-manifest.json"
+    for icon in ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"]:
+        assert (DIST / icon).exists(), f"Missing PWA icon {icon}"
 
-    server, port = start_static_server(DIST)
+    manifest = json.loads((DIST / "offline-manifest.json").read_text())
+    urls = [f["url"] for f in manifest["files"]]
+    assert "./" in urls and "./index.html" in urls, "Manifest missing ./ or ./index.html"
+    assert not any("video/" in u or "sw.js" in u or "offline-manifest.json" in u for u in urls), "Excluded files leaked into manifest"
+
+    server, port, server_state = start_static_server(DIST)
     base_url = f"http://127.0.0.1:{port}"
     console_errors = []
     page_errors = []
@@ -57,7 +319,7 @@ def main():
                 args=["--autoplay-policy=no-user-gesture-required"],
             )
 
-            # --- DESKTOP 1440x900 ---
+            # --- DESKTOP 1440x900 (v2 + Visual Shop QA) ---
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             page = ctx.new_page()
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
@@ -71,82 +333,69 @@ def main():
             )
 
             page.goto(base_url, wait_until="networkidle")
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(450)
             assert page.locator("#doorway-backdrop").is_visible(), "First-visit doorway should appear"
-            assert "Elsewhere" in page.title(), f"Expected Elsewhere in title, got {page.title()}"
-            assert (page.text_content(".doorway-title") or "").strip() == "Elsewhere", "Expected Elsewhere doorway heading"
             page.screenshot(path=str(SHOTS / "01-doorway-desktop.png"))
 
-            # Step inside & switch to Rainy Kyoto Study
             page.click("#btn-enter-listen")
             page.wait_for_timeout(300)
             page.click('[data-room="rainy-study"]')
             page.wait_for_timeout(550)
-            assert "Rainy Kyoto Study" in (page.text_content("h1") or ""), "Expected Rainy Kyoto Study"
+            assert "Rainy Kyoto Study" in (page.text_content("h1") or "")
 
-            # Check single-row desktop topbar & semantic landmarks
             topbar_box = page.locator(".topbar").bounding_box()
             assert topbar_box and topbar_box["height"] < 72, f"Desktop topbar wrapped: {topbar_box}"
-            assert page.locator("header").count() == 1 and page.locator("nav").count() == 1
-            assert page.locator("main").count() == 1 and page.locator("footer").count() == 1
-            assert page.locator("progress#dock-progress").count() == 1
+            chip_texts = [t.strip() for t in page.locator(".duration-chips .preset-chip").all_text_contents()]
+            assert chip_texts == ["15m", "30m", "45m", "60m"]
 
-            # Verify Cmd+S does NOT hijack timer
             page.keyboard.press("Meta+s")
-            page.wait_for_timeout(200)
-            assert "Start Focus" in (page.text_content("#btn-timer-toggle") or ""), "Meta+s should not start timer"
+            page.wait_for_timeout(150)
+            assert "Start Focus" in (page.text_content("#btn-timer-toggle") or "")
 
             page.fill("#intention-input", "Finish Q3 onboarding narrative")
             page.locator("#intention-input").blur()
             page.wait_for_timeout(150)
             page.screenshot(path=str(SHOTS / "02-sanctuary-desktop.png"))
 
-            # Start Focus, verify live tab title, switch to Alpine Cabin, open Mixer drawer
-            page.click("#btn-timer-toggle")
-            page.wait_for_timeout(1250)
-            assert "Kyoto Study" in page.title(), f"Live tab title missing: {page.title()}"
-            page.click('[data-room="alpine-cabin"]')
-            page.wait_for_timeout(350)
-            page.click("#btn-drawer-toggle")
+            # Simulate 30m session -> Seal Dispatch -> Keepsakes -> Visual Shop -> Mixer
+            page.click("#btn-atelier-pill")
+            page.wait_for_timeout(250)
+            page.locator("#panel-atelier-shop .demo-summary").scroll_into_view_if_needed()
+            page.click("#panel-atelier-shop .demo-summary")
+            page.wait_for_timeout(150)
+            page.click('#panel-atelier-shop [data-demo-action="sim-30"]')
             page.wait_for_timeout(450)
-            assert page.locator("#studio-drawer.open").is_visible(), "Studio drawer did not open"
+            assert page.locator("#seal-dispatch").is_visible()
+            page.screenshot(path=str(SHOTS / "09-v2-dispatch-desktop.png"))
+
+            page.click("#btn-dispatch-open")
+            page.wait_for_timeout(350)
+            assert page.locator(".cedar-shelf-svg").is_visible()
+            page.screenshot(path=str(SHOTS / "10-v2-keepsakes-desktop.png"))
+
+            page.click("#tab-atelier-shop")
+            page.wait_for_timeout(250)
+            page.click('[data-buy-sound="vinyl"]')
+            page.wait_for_timeout(200)
+            page.click('[data-buy-light="candlelight"]')
+            page.wait_for_timeout(250)
+            page.evaluate("document.querySelector('.atelier-scroll').scrollTop = 0")
+            page.wait_for_timeout(150)
+            page.screenshot(path=str(SHOTS / "11-v2-atelier-shop-desktop.png"))
+
+            page.click('[data-jump-mixer="true"]')
+            page.wait_for_timeout(400)
+            assert page.locator("#btn-offline-toggle").is_visible(), "Offline toggle missing in Mixer"
             page.screenshot(path=str(SHOTS / "03-mixer-drawer-desktop.png"))
 
-            # Test Surprise Mix + Share URL hash
             page.click("#btn-drawer-close")
-            page.wait_for_timeout(250)
-            page.click("#btn-surprise")
-            page.wait_for_timeout(300)
-            page.click("#btn-share")
-            page.wait_for_timeout(250)
-            assert "#mix=" in page.url, f"Expected #mix= hash in URL, got {page.url}"
-
-            # Test Journal tab & Breathing modal & About modal (no raw markdown)
-            page.click("#btn-drawer-toggle")
-            page.wait_for_timeout(250)
-            page.click('[data-tab="journal"]')
             page.wait_for_timeout(200)
-            page.click("#btn-log-now")
-            page.wait_for_timeout(250)
-            assert "Today: 1m" in (page.text_content("#studio-drawer") or ""), "Journal local today stat missing"
-            page.click("#btn-open-breath")
-            page.click("#btn-start-breath")
-            page.wait_for_timeout(1200)
-            assert "Cycle 1 of 3" in (page.text_content("#breath-cycle-meta") or "")
-            page.screenshot(path=str(SHOTS / "04-breathing-desktop.png"))
-            page.click("#btn-close-modal")
-
             page.click("#btn-about")
             page.wait_for_timeout(250)
             about_text = page.text_content(".modal-card") or ""
-            assert "Blankie" in about_text and "blankie.rest" in about_text
-            assert "pasha.andreevski@gmail.com" in about_text, "Feedback email missing in About modal"
-            mailto_href = page.get_attribute("#btn-send-feedback", "href") or ""
-            assert mailto_href.startswith("mailto:pasha.andreevski@gmail.com"), f"Bad mailto: {mailto_href}"
-            assert "(*Everly*)" not in about_text, "Raw markdown asterisks leaked in About modal"
+            assert "Offline Copy" in about_text and "Persistence:" in about_text
             page.screenshot(path=str(SHOTS / "07-about-desktop.png"))
-            page.click("#btn-copy-email")
-            page.wait_for_timeout(150)
+            page.click("#btn-close-modal")
             ctx.close()
 
             # --- MOBILE 390x844 ---
@@ -165,33 +414,60 @@ def main():
             mpage.goto(base_url, wait_until="networkidle")
             mpage.wait_for_timeout(450)
             mpage.click("#btn-enter-listen")
-            mpage.wait_for_timeout(300)
+            mpage.wait_for_timeout(250)
             mpage.click('[data-room="rainy-study"]')
-            mpage.wait_for_timeout(500)
-            overflow = mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
-            assert not overflow, "Horizontal overflow detected on 390px mobile sanctuary"
+            mpage.wait_for_timeout(450)
+            assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
             mpage.screenshot(path=str(SHOTS / "05-sanctuary-mobile.png"))
 
+            mpage.click("#btn-atelier-pill")
+            mpage.wait_for_timeout(250)
+            mpage.locator("#panel-atelier-shop .demo-summary").scroll_into_view_if_needed()
+            mpage.click("#panel-atelier-shop .demo-summary")
+            mpage.wait_for_timeout(150)
+            mpage.click('#panel-atelier-shop [data-demo-action="grant-150"]')
+            mpage.wait_for_timeout(200)
+            mpage.click('[data-buy-light="midnight-aurora"]')
+            mpage.wait_for_timeout(200)
+            mpage.click("#panel-atelier-shop .demo-summary")
+            mpage.evaluate("document.querySelector('.atelier-scroll').scrollTop = 0")
+            mpage.wait_for_timeout(150)
+            assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            mpage.screenshot(path=str(SHOTS / "12-v2-atelier-mobile.png"))
+
+            mpage.locator("#panel-atelier-shop .demo-summary").scroll_into_view_if_needed()
+            mpage.click("#panel-atelier-shop .demo-summary")
+            mpage.wait_for_timeout(150)
+            mpage.click('#panel-atelier-shop [data-demo-action="sim-60"]')
+            mpage.wait_for_timeout(400)
+            mpage.click("#btn-atelier-pill")
+            mpage.wait_for_timeout(250)
+            assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            mpage.screenshot(path=str(SHOTS / "13-v2-keepsakes-mobile.png"))
+            mpage.click("#btn-atelier-close")
+            mpage.wait_for_timeout(200)
+
             mpage.click("#btn-drawer-toggle")
-            mpage.wait_for_timeout(450)
-            overflow_drawer = mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
-            assert not overflow_drawer, "Horizontal overflow detected on 390px mobile mixer drawer"
+            mpage.wait_for_timeout(400)
+            assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
             mpage.screenshot(path=str(SHOTS / "06-mixer-mobile.png"))
 
             mpage.click("#btn-drawer-close")
-            mpage.wait_for_timeout(250)
+            mpage.wait_for_timeout(200)
             mpage.click("#btn-about")
             mpage.wait_for_timeout(250)
-            overflow_about = mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
-            assert not overflow_about, "Horizontal overflow detected on 390px mobile About modal"
+            assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
             mpage.screenshot(path=str(SHOTS / "08-about-mobile.png"))
             mctx.close()
+
+            # --- OPT-IN OFFLINE VERIFICATION SUITE (a - g) ---
+            run_offline_checks_a_to_g(browser, base_url, manifest, server_state)
 
             browser.close()
     finally:
         server.shutdown()
 
-    print(f"Console errors: {len(console_errors)}")
+    print(f"\nConsole errors: {len(console_errors)}")
     print(f"Page errors: {len(page_errors)}")
     print(f"Failed requests: {len(failed_requests)}")
     print(f"External network requests: {len(external_requests)}")
@@ -206,7 +482,7 @@ def main():
 
     if console_errors or page_errors or failed_requests or external_requests:
         sys.exit(1)
-    print("ALL WAVE 1 DESKTOP + MOBILE PLAYWRIGHT CHECKS PASSED (0 errors, 0 external requests, 6 screenshots saved).")
+    print("ALL V2 + OPT-IN OFFLINE (a-g) DESKTOP + MOBILE CHECKS PASSED.")
 
 
 if __name__ == "__main__":

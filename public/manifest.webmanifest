@@ -1,7 +1,7 @@
 {
-  "name": "Elsewhere — Offline Audiovisual Focus Sanctuary",
+  "name": "Elsewhere — Quiet Living Rooms You Can Hear",
   "short_name": "Elsewhere",
-  "description": "Step into quiet architectural rooms you can hear. Load once, turn off Wi-Fi, and work.",
+  "description": "Quiet architectural focus rooms you can hear, with an opt-in offline copy for flights and cafés.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#080a0f",
@@ -11,7 +11,25 @@
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
