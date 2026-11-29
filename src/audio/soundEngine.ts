@@ -46,8 +46,12 @@ export class ElsewhereSoundEngine {
   private fadeTimeoutId: number | null = null;
   private suspendTimeoutId: number | null = null;
   private chimeSuspendTimeoutId: number | null = null;
-  private activeVoice: HTMLAudioElement | null = null;
+  private activeVoiceSrc: AudioBufferSourceNode | null = null;
+  private activeVoiceGain: GainNode | null = null;
+  private voiceBufferCache = new Map<string, AudioBuffer>();
+  private voiceLoadSeq = 0;
   private atmosphereListeners = new Set<(ev: AtmosphereEvent) => void>();
+  private playbackListeners = new Set<(playing: boolean) => void>();
 
   private previewId: AtelierChannelId | null = null;
   private previewRestoreLevel = 0;
@@ -79,6 +83,15 @@ export class ElsewhereSoundEngine {
   public onAtmosphereEvent(cb: (ev: AtmosphereEvent) => void): () => void {
     this.atmosphereListeners.add(cb);
     return () => this.atmosphereListeners.delete(cb);
+  }
+
+  public onPlaybackChange(cb: (playing: boolean) => void): () => void {
+    this.playbackListeners.add(cb);
+    return () => this.playbackListeners.delete(cb);
+  }
+
+  private emitPlayback(playing: boolean): void {
+    this.playbackListeners.forEach((cb) => cb(playing));
   }
 
   private emitAtmosphere(ev: AtmosphereEvent): void {
@@ -295,11 +308,15 @@ export class ElsewhereSoundEngine {
     rumbleGain.connect(dest);
 
     const crackleBuf = this.createNoiseBuffer(ctx, 2, 'white');
+    let lastCrackleMs = 0;
     const id = window.setInterval(() => {
-      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running') return;
+      const nowMs = performance.now();
+      if (nowMs - lastCrackleMs < 140) return;
       const ch = this.channels.get('hearth');
       if (!ch || ch.muted || ch.level < 0.04) return;
       if (Math.random() > 0.36) return;
+      lastCrackleMs = nowMs;
       const now = ctx.currentTime;
       const src = ctx.createBufferSource();
       src.buffer = crackleBuf;
@@ -438,33 +455,32 @@ export class ElsewhereSoundEngine {
       })
       .then((buf) => ctx.decodeAudioData(buf))
       .then((decoded) => {
-        const dur = decoded.duration;
-        const fade = Math.min(3.0, dur / 5);
-        const stepMs = Math.max(2000, Math.floor((dur - fade) * 1000));
+        if (!this.ctx) return;
+        // Bake a single seamless equal-power crossfaded AudioBuffer so pause/resume & background tabs never drift
+        const numCh = decoded.numberOfChannels;
+        const sr = decoded.sampleRate;
+        const totalLen = decoded.length;
+        const fadeLen = Math.min(Math.floor(sr * 2.5), Math.floor(totalLen / 5));
+        const loopLen = Math.max(1, totalLen - fadeLen);
+        const seamless = ctx.createBuffer(numCh, loopLen, sr);
 
-        const launchDeck = () => {
-          if (!this.ctx) return;
-          const now = ctx.currentTime;
-          const src = ctx.createBufferSource();
-          src.buffer = decoded;
-          const g = ctx.createGain();
-          g.gain.setValueAtTime(0.0001, now);
-          g.gain.linearRampToValueAtTime(0.72, now + fade);
-          g.gain.setValueAtTime(0.72, now + dur - fade);
-          g.gain.linearRampToValueAtTime(0.0001, now + dur);
-          src.connect(g);
-          g.connect(dest);
-          src.start(now);
-          src.stop(now + dur + 0.05);
-        };
-
-        launchDeck();
-        const tid = window.setInterval(() => {
-          if (this.isPlaying && this.ctx && this.ctx.state === 'running') {
-            launchDeck();
+        for (let c = 0; c < numCh; c++) {
+          const srcData = decoded.getChannelData(c);
+          const out = seamless.getChannelData(c);
+          for (let i = 0; i < loopLen; i++) {
+            out[i] = srcData[i];
           }
-        }, stepMs);
-        this.intervals.push(tid);
+          for (let i = 0; i < fadeLen; i++) {
+            const angle = (i / fadeLen) * (Math.PI / 2);
+            out[i] = srcData[i] * Math.sin(angle) + srcData[loopLen + i] * Math.cos(angle);
+          }
+        }
+
+        const src = this.loopBuffer(ctx, seamless);
+        const g = ctx.createGain();
+        g.gain.value = 0.72;
+        src.connect(g);
+        g.connect(dest);
       })
       .catch(() => {
         fallback();
@@ -648,11 +664,15 @@ export class ElsewhereSoundEngine {
   }
 
   private buildChimes(ctx: AudioContext, dest: GainNode): void {
+    let lastMs = 0;
     const id = window.setInterval(() => {
-      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running') return;
+      const nowMs = performance.now();
+      if (nowMs - lastMs < 2600) return;
       const ch = this.channels.get('chimes');
       if (!ch || ch.muted || ch.level < 0.03) return;
       if (Math.random() > 0.42) return;
+      lastMs = nowMs;
       this.triggerChimeCluster(ctx, dest);
     }, 3400);
     this.intervals.push(id);
@@ -693,14 +713,18 @@ export class ElsewhereSoundEngine {
       }
     };
 
+    let lastMs = 0;
     const id = window.setInterval(() => {
-      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running') return;
+      const nowMs = performance.now();
+      if (nowMs - lastMs < 2800) return;
       const ch = this.channels.get('crickets');
       if (!ch || ch.muted || ch.level < 0.03) return;
+      lastMs = nowMs;
       if (Math.random() < 0.55) triggerColony(4180, -0.45);
       if (Math.random() < 0.45) {
         this.scheduleTimeout(() => {
-          if (this.isPlaying && this.ctx?.state === 'running' && !document.hidden) {
+          if (this.isPlaying && this.ctx?.state === 'running') {
             triggerColony(4460, 0.48);
           }
         }, 850);
@@ -758,11 +782,15 @@ export class ElsewhereSoundEngine {
   }
 
   private buildThunder(ctx: AudioContext, dest: GainNode): void {
+    let lastMs = 0;
     const id = window.setInterval(() => {
-      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running' || document.hidden) return;
+      if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running') return;
+      const nowMs = performance.now();
+      if (nowMs - lastMs < 6000) return;
       const ch = this.channels.get('thunder');
       if (!ch || ch.muted || ch.level < 0.03) return;
       if (Math.random() > 0.38) return;
+      lastMs = nowMs;
       this.triggerThunderCell(ctx, dest, false);
     }, 7500);
     this.intervals.push(id);
@@ -777,6 +805,10 @@ export class ElsewhereSoundEngine {
     onEnd?: () => void
   ): Promise<void> {
     this.stopPreview();
+    if (this.fadeTimeoutId !== null) {
+      window.clearTimeout(this.fadeTimeoutId);
+      this.fadeTimeoutId = null;
+    }
     const ctx = this.ensureContext();
     this.ensureAtelierChannelBuilt(id);
 
@@ -790,6 +822,11 @@ export class ElsewhereSoundEngine {
       await this.play();
     } else if (ctx.state === 'suspended') {
       await ctx.resume();
+    } else if (this.masterGain) {
+      const now = ctx.currentTime;
+      const target = this.masterMuted ? 0.0001 : Math.max(0.0001, this.masterVolume);
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(target, now, 0.08);
     }
 
     const ch = this.channels.get(id);
@@ -849,6 +886,7 @@ export class ElsewhereSoundEngine {
       await ctx.resume();
     }
     this.isPlaying = true;
+    this.emitPlayback(true);
     const now = ctx.currentTime;
     const target = this.masterMuted ? 0.0001 : Math.max(0.0001, this.masterVolume);
     this.masterGain!.gain.cancelScheduledValues(now);
@@ -863,9 +901,11 @@ export class ElsewhereSoundEngine {
     }
     if (!this.ctx || !this.masterGain) {
       this.isPlaying = false;
+      this.emitPlayback(false);
       return;
     }
     this.isPlaying = false;
+    this.emitPlayback(false);
     const now = this.ctx.currentTime;
     this.masterGain.gain.cancelScheduledValues(now);
     this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
@@ -892,8 +932,9 @@ export class ElsewhereSoundEngine {
     if (this.ctx && this.masterGain && this.isPlaying && !this.masterMuted) {
       this.masterGain.gain.setTargetAtTime(Math.max(0.0001, this.masterVolume), this.ctx.currentTime, 0.05);
     }
-    if (this.activeVoice) {
-      this.activeVoice.volume = this.masterMuted ? 0 : Math.min(1, this.masterVolume * 0.92);
+    if (this.ctx && this.activeVoiceGain) {
+      const target = this.masterMuted ? 0.0001 : Math.max(0.0001, this.masterVolume * 0.92);
+      this.activeVoiceGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -903,8 +944,9 @@ export class ElsewhereSoundEngine {
       const target = muted ? 0.0001 : Math.max(0.0001, this.masterVolume);
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.06);
     }
-    if (this.activeVoice) {
-      this.activeVoice.volume = muted ? 0 : Math.min(1, this.masterVolume * 0.92);
+    if (this.ctx && this.activeVoiceGain) {
+      const target = muted ? 0.0001 : Math.max(0.0001, this.masterVolume * 0.92);
+      this.activeVoiceGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -959,6 +1001,7 @@ export class ElsewhereSoundEngine {
     this.fadeTimeoutId = window.setTimeout(() => {
       this.isPlaying = false;
       this.fadeTimeoutId = null;
+      this.emitPlayback(false);
       if (this.ctx && this.ctx.state === 'running') {
         void this.ctx.suspend();
       }
@@ -978,97 +1021,160 @@ export class ElsewhereSoundEngine {
     }, afterMs);
   }
 
-  public playCompletionChime(): void {
-    if (this.masterMuted || this.masterVolume <= 0.01) return;
+  private runWithReadyContext(fn: (ctx: AudioContext) => void): void {
+    if (this.suspendTimeoutId !== null) {
+      window.clearTimeout(this.suspendTimeoutId);
+      this.suspendTimeoutId = null;
+    }
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') {
-      void ctx.resume();
+      void ctx.resume().then(() => fn(ctx)).catch(() => undefined);
+    } else {
+      fn(ctx);
     }
-    const now = ctx.currentTime;
-    const scale = Math.max(0.05, this.masterVolume);
-    const target = this.limiter ?? ctx.destination;
-    [523.25, 659.25, 783.99].forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const start = now + idx * 0.14;
-      g.gain.setValueAtTime(0.0001, start);
-      g.gain.linearRampToValueAtTime(0.11 * scale, start + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, start + 2.2);
-      osc.connect(g);
-      g.connect(target);
-      osc.start(start);
-      osc.stop(start + 2.3);
+  }
+
+  public playCompletionChime(): void {
+    if (this.masterMuted || this.masterVolume <= 0.01) return;
+    this.runWithReadyContext((ctx) => {
+      const now = ctx.currentTime;
+      const scale = Math.max(0.05, this.masterVolume);
+      const target = this.limiter ?? ctx.destination;
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const start = now + idx * 0.14;
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.linearRampToValueAtTime(0.11 * scale, start + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + 2.2);
+        osc.connect(g);
+        g.connect(target);
+        osc.start(start);
+        osc.stop(start + 2.3);
+      });
+      if (!this.isPlaying) {
+        this.scheduleChimeSuspend(2800);
+      }
     });
-    if (!this.isPlaying) {
-      this.scheduleChimeSuspend(2800);
-    }
   }
 
   public playSealChime(): void {
     if (this.masterMuted || this.masterVolume <= 0.01) return;
-    const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
-    const now = ctx.currentTime;
-    const scale = Math.max(0.05, this.masterVolume);
-    const target = this.limiter ?? ctx.destination;
-    // Soft bronze temple bell fifth (D5 + A5)
-    [587.33, 880.0].forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const start = now + idx * 0.11;
-      g.gain.setValueAtTime(0.0001, start);
-      g.gain.linearRampToValueAtTime(0.085 * scale, start + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, start + 1.8);
-      osc.connect(g);
-      g.connect(target);
-      osc.start(start);
-      osc.stop(start + 1.9);
+    this.runWithReadyContext((ctx) => {
+      const now = ctx.currentTime;
+      const scale = Math.max(0.05, this.masterVolume);
+      const target = this.limiter ?? ctx.destination;
+      // Soft bronze temple bell fifth (D5 + A5)
+      [587.33, 880.0].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const start = now + idx * 0.11;
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.linearRampToValueAtTime(0.085 * scale, start + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + 1.8);
+        osc.connect(g);
+        g.connect(target);
+        osc.start(start);
+        osc.stop(start + 1.9);
+      });
+      if (!this.isPlaying) {
+        this.scheduleChimeSuspend(2200);
+      }
     });
-    if (!this.isPlaying) {
-      this.scheduleChimeSuspend(2200);
-    }
   }
 
   public stopVoiceCue(): void {
-    if (this.activeVoice) {
-      this.activeVoice.pause();
-      this.activeVoice = null;
+    this.voiceLoadSeq += 1;
+    if (this.activeVoiceSrc) {
+      try {
+        this.activeVoiceSrc.onended = null;
+        this.activeVoiceSrc.stop();
+        this.activeVoiceSrc.disconnect();
+      } catch {
+        // Already stopped
+      }
+      this.activeVoiceSrc = null;
+    }
+    if (this.activeVoiceGain) {
+      try {
+        this.activeVoiceGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.activeVoiceGain = null;
     }
     if (this.ctx && this.duckGain) {
       this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.35);
     }
   }
 
+  /**
+   * Decodes voice cues via fetch() + Web Audio decodeAudioData (bypasses Range requests
+   * so cached voices work 100% offline with passive SW, honors masterVolume on iOS Safari,
+   * and never hijacks OS MediaSession state).
+   */
   public playVoiceCue(url: string): void {
     if (this.masterMuted || this.masterVolume <= 0.01) return;
-    try {
-      this.stopVoiceCue();
-      const audio = new Audio(url);
-      audio.volume = Math.max(0, Math.min(1, this.masterVolume * 0.92));
-      this.activeVoice = audio;
+    this.stopVoiceCue();
+    const seq = this.voiceLoadSeq;
 
-      if (this.ctx && this.duckGain && this.isPlaying) {
-        this.duckGain.gain.setTargetAtTime(0.38, this.ctx.currentTime, 0.25);
+    this.runWithReadyContext((ctx) => {
+      const playDecoded = (decoded: AudioBuffer) => {
+        if (seq !== this.voiceLoadSeq || !this.ctx) return;
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        const g = ctx.createGain();
+        g.gain.value = this.masterMuted ? 0.0001 : Math.max(0.0001, Math.min(1, this.masterVolume * 0.92));
+        const target = this.limiter ?? ctx.destination;
+        src.connect(g);
+        g.connect(target);
+
+        this.activeVoiceSrc = src;
+        this.activeVoiceGain = g;
+
+        if (this.duckGain && this.isPlaying) {
+          this.duckGain.gain.setTargetAtTime(0.38, ctx.currentTime, 0.25);
+        }
+
+        src.onended = () => {
+          if (this.activeVoiceSrc === src) {
+            this.activeVoiceSrc = null;
+            this.activeVoiceGain = null;
+          }
+          if (this.ctx && this.duckGain) {
+            this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.45);
+          }
+          if (!this.isPlaying) {
+            this.scheduleChimeSuspend(800);
+          }
+        };
+        src.start();
+      };
+
+      const cached = this.voiceBufferCache.get(url);
+      if (cached) {
+        playDecoded(cached);
+        return;
       }
 
-      const restore = () => {
-        if (this.activeVoice === audio) this.activeVoice = null;
-        if (this.ctx && this.duckGain) {
-          this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.45);
-        }
-      };
-      audio.addEventListener('ended', restore, { once: true });
-      audio.addEventListener('error', restore, { once: true });
-      void audio.play().catch(restore);
-    } catch {
-      // Ignore autoplay blocks
-    }
+      fetch(url)
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.arrayBuffer();
+        })
+        .then((buf) => ctx.decodeAudioData(buf))
+        .then((decoded) => {
+          this.voiceBufferCache.set(url, decoded);
+          playDecoded(decoded);
+        })
+        .catch(() => {
+          // Offline without pack or decode error — fail silently
+        });
+    });
   }
 
   public dispose(): void {
@@ -1091,6 +1197,7 @@ export class ElsewhereSoundEngine {
     this.timeouts.forEach((id) => window.clearTimeout(id));
     this.timeouts = [];
     this.atmosphereListeners.clear();
+    this.playbackListeners.clear();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

@@ -93,8 +93,9 @@ def run_offline_checks_a_to_g(browser, base_url: str, manifest: dict, server_sta
     page.wait_for_timeout(350)
     page.click("#btn-drawer-toggle")
     page.wait_for_timeout(350)
+    off_state = page.get_attribute("#btn-offline-toggle", "data-offline-state")
     off_text = (page.text_content("#btn-offline-toggle") or "").strip()
-    assert off_text == "Offline: Off", f"Expected 'Offline: Off', got {off_text!r}"
+    assert off_state == "off" and "Offline Mode" in off_text, f"Expected off state, got state={off_state!r}, text={off_text!r}"
     page.screenshot(path=str(SHOTS / "14-offline-off.png"))
 
     # (b) Download with live progress capture -> Saving X/38 -> Ready ✓
@@ -190,8 +191,9 @@ def run_offline_checks_a_to_g(browser, base_url: str, manifest: dict, server_sta
     page.wait_for_timeout(300)
     page.click("#btn-offline-toggle")
     page.wait_for_timeout(400)
+    off_state_after = page.get_attribute("#btn-offline-toggle", "data-offline-state")
     off_again = (page.text_content("#btn-offline-toggle") or "").strip()
-    assert off_again == "Offline: Off", f"Check (d) FAILED: expected Offline: Off, got {off_again!r}"
+    assert off_state_after == "off" and "Offline Mode" in off_again, f"Check (d) FAILED: expected off state, got state={off_state_after!r}, text={off_again!r}"
     caches_after_disable = page.evaluate("async () => (await caches.keys()).filter(k => k.startsWith('elsewhere-'))")
     assert caches_after_disable == [], f"Check (d) FAILED: leftover caches: {caches_after_disable}"
 
@@ -280,8 +282,9 @@ def run_offline_checks_a_to_g(browser, base_url: str, manifest: dict, server_sta
             "() => (document.getElementById('btn-offline-toggle')?.textContent || '').includes('Retry')",
             timeout=15000,
         )
+        retry_state = fpage.get_attribute("#btn-offline-toggle", "data-offline-state")
         retry_text = (fpage.text_content("#btn-offline-toggle") or "").strip()
-        assert retry_text == "Offline: Retry", f"Check (g) FAILED: expected 'Offline: Retry', got {retry_text!r}"
+        assert retry_state == "error" and "Retry" in retry_text, f"Check (g) FAILED: expected error/Retry, got state={retry_state!r}, text={retry_text!r}"
         leftover_fail = fpage.evaluate("async () => (await caches.keys()).filter(k => k.startsWith('elsewhere-offline-pack-'))")
         assert leftover_fail == [], f"Check (g) FAILED: broken pack left behind: {leftover_fail}"
         print(f"[PASS] (g) Partial failure (HTTP 404): button shows {retry_text!r}, not Ready, 0 broken packs left")
@@ -355,9 +358,13 @@ def main():
             page.fill("#intention-input", "Finish Q3 onboarding narrative")
             page.locator("#intention-input").blur()
             page.wait_for_timeout(150)
+
+            # Verify MediaSession metadata populated automatically
+            ms_title = page.evaluate("() => navigator.mediaSession?.metadata?.title || ''")
+            assert ms_title == "Finish Q3 onboarding narrative", f"Expected MediaSession title, got {ms_title!r}"
             page.screenshot(path=str(SHOTS / "02-sanctuary-desktop.png"))
 
-            # Simulate 30m session -> Seal Dispatch -> Keepsakes -> Visual Shop -> Mixer
+            # Simulate 30m session -> Wave 3 Closure Dispatch (Outcomes + 5m Break)
             page.click("#btn-atelier-pill")
             page.wait_for_timeout(250)
             page.locator("#panel-atelier-shop .demo-summary").scroll_into_view_if_needed()
@@ -365,12 +372,59 @@ def main():
             page.wait_for_timeout(150)
             page.click('#panel-atelier-shop [data-demo-action="sim-30"]')
             page.wait_for_timeout(450)
-            assert page.locator("#seal-dispatch").is_visible()
+            assert page.locator("#seal-dispatch.has-closure").is_visible(), "Closure Dispatch missing"
+            assert page.locator('[data-dispatch-outcome="shipped"]').is_visible(), "Outcome chips missing"
+            assert page.locator("#btn-dispatch-break").is_visible(), "5m Break button missing"
             page.screenshot(path=str(SHOTS / "09-v2-dispatch-desktop.png"))
 
-            page.click("#btn-dispatch-open")
+            # Test 5m Break Mode from Closure Dispatch + verify economy invariant (0 extra Embers)
+            embers_before_break = int((page.text_content(".ember-count") or "0").strip())
+            page.click("#btn-dispatch-break")
+            page.wait_for_timeout(300)
+            assert page.locator(".break-badge").is_visible(), "Break badge missing in dock"
+            assert page.locator("#btn-break-breath").is_visible(), "Breathe shortcut missing in Break dock"
+            page.screenshot(path=str(SHOTS / "17-w3-break-desktop.png"))
+            page.click("#btn-timer-reset")  # Skip Break
+            page.wait_for_timeout(200)
+            assert page.locator(".break-badge").count() == 0, "Break badge did not clear on Skip"
+            embers_after_break = int((page.text_content(".ember-count") or "0").strip())
+            assert embers_after_break == embers_before_break, "Break mode must never award Embers"
+
+            # Trigger another 30m demo session and mark Shipped -> clears intention & tags Journal
+            page.click("#btn-atelier-pill")
+            page.wait_for_timeout(200)
+            page.click("#tab-atelier-shop")
+            page.wait_for_timeout(150)
+            page.locator("#panel-atelier-shop .demo-summary").scroll_into_view_if_needed()
+            page.click("#panel-atelier-shop .demo-summary")
+            page.wait_for_timeout(120)
+            page.click('#panel-atelier-shop [data-demo-action="sim-30"]')
             page.wait_for_timeout(350)
+            page.click('[data-dispatch-outcome="shipped"]')
+            page.wait_for_timeout(250)
+            assert (page.input_value("#intention-input") or "") == "", "Shipped outcome should clear intention"
+
+            # Open Keepsakes -> verify Cedar Shelf + 12-Week Quiet Days Mosaic + Postcard PNG export
+            page.click("#btn-atelier-pill")
+            page.wait_for_timeout(250)
+            page.click("#tab-atelier-keepsakes")
+            page.wait_for_timeout(300)
             assert page.locator(".cedar-shelf-svg").is_visible()
+            assert page.locator(".quiet-mosaic-svg").is_visible(), "12-Week Quiet Days Mosaic missing"
+            # Tap a mosaic tile and verify readout updates
+            page.locator(".mosaic-cell").last.click()
+            page.wait_for_timeout(120)
+            readout_txt = (page.text_content("#mosaic-readout") or "").strip()
+            assert "focused" in readout_txt or "Rest day" in readout_txt, f"Unexpected mosaic readout: {readout_txt!r}"
+            # Verify real PNG download from Save Postcard PNG
+            with page.expect_download(timeout=10000) as dl_info:
+                page.click("#btn-export-postcard")
+            dl = dl_info.value
+            dl_path = dl.path()
+            assert dl.suggested_filename.endswith(".png"), f"Expected PNG download, got {dl.suggested_filename}"
+            raw_hdr = Path(dl_path).read_bytes()[:8]
+            assert raw_hdr == b"\x89PNG\r\n\x1a\n", "Downloaded Postcard is not a valid PNG"
+            print(f"[PASS] Wave 3 Postcard PNG exported cleanly: {dl.suggested_filename} ({Path(dl_path).stat().st_size} bytes)")
             page.screenshot(path=str(SHOTS / "10-v2-keepsakes-desktop.png"))
 
             page.click("#tab-atelier-shop")
@@ -386,14 +440,28 @@ def main():
             page.click('[data-jump-mixer="true"]')
             page.wait_for_timeout(400)
             assert page.locator("#btn-offline-toggle").is_visible(), "Offline toggle missing in Mixer"
+            # Verify Mixer close button is completely inside drawer bounds (never clipped)
+            drawer_box = page.locator("#studio-drawer").bounding_box()
+            close_box = page.locator("#btn-drawer-close").bounding_box()
+            assert drawer_box and close_box and (close_box["x"] + close_box["width"]) <= (drawer_box["x"] + drawer_box["width"] - 4), (
+                f"Mixer close button clipped: drawer={drawer_box}, close={close_box}"
+            )
             page.screenshot(path=str(SHOTS / "03-mixer-drawer-desktop.png"))
+
+            # Verify Journal shows Shipped outcome & hides disabled Log Partial Block when idle
+            page.click('[data-tab="journal"]')
+            page.wait_for_timeout(200)
+            journal_txt = page.text_content(".drawer-body") or ""
+            assert "Shipped" in journal_txt, "Shipped outcome missing in Journal"
+            assert page.locator("#btn-log-now").count() == 0, "Log Partial Block should be hidden when timer is idle"
 
             page.click("#btn-drawer-close")
             page.wait_for_timeout(200)
             page.click("#btn-about")
             page.wait_for_timeout(250)
             about_text = page.text_content(".modal-card") or ""
-            assert "Offline Copy" in about_text and "Persistence:" in about_text
+            assert "Offline Copy" in about_text and "Hardware Keys" in about_text
+            assert "Persistence:" not in about_text, "Raw Persistence jargon should be removed from About"
             page.screenshot(path=str(SHOTS / "07-about-desktop.png"))
             page.click("#btn-close-modal")
             ctx.close()
@@ -418,6 +486,7 @@ def main():
             mpage.click('[data-room="rainy-study"]')
             mpage.wait_for_timeout(450)
             assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            assert not mpage.locator("#btn-pip").is_visible(), "Desktop-only PiP button must not show on mobile"
             mpage.screenshot(path=str(SHOTS / "05-sanctuary-mobile.png"))
 
             mpage.click("#btn-atelier-pill")
@@ -439,9 +508,23 @@ def main():
             mpage.click("#panel-atelier-shop .demo-summary")
             mpage.wait_for_timeout(150)
             mpage.click('#panel-atelier-shop [data-demo-action="sim-60"]')
-            mpage.wait_for_timeout(400)
+            mpage.wait_for_timeout(450)
+            assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            # Verify mobile Row 1 never wraps even with 3-digit Embers + unread dot, and room strip clears dispatch
+            m_brand = mpage.locator(".brand").bounding_box()
+            m_actions = mpage.locator(".topbar-actions").bounding_box()
+            m_strip = mpage.locator(".room-strip").bounding_box()
+            m_disp = mpage.locator("#seal-dispatch").bounding_box()
+            assert m_brand and m_actions and abs(m_brand["y"] - m_actions["y"]) < 10, (
+                f"Mobile topbar Row 1 wrapped: brand={m_brand}, actions={m_actions}"
+            )
+            assert m_strip and m_disp and m_disp["y"] >= (m_strip["y"] + m_strip["height"] + 4), (
+                f"Mobile Closure Dispatch overlaps room strip: strip={m_strip}, dispatch={m_disp}"
+            )
+            mpage.screenshot(path=str(SHOTS / "18-w3-dispatch-mobile.png"))
             mpage.click("#btn-atelier-pill")
             mpage.wait_for_timeout(250)
+            assert mpage.locator(".quiet-mosaic-svg").is_visible(), "Quiet Days Mosaic missing on mobile"
             assert not mpage.evaluate("document.documentElement.scrollWidth > window.innerWidth")
             mpage.screenshot(path=str(SHOTS / "13-v2-keepsakes-mobile.png"))
             mpage.click("#btn-atelier-close")

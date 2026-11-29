@@ -1,6 +1,6 @@
 import { ROOMS } from '../data/catalog';
 import { ProgressionState, SealId, getLanternKind } from '../data/atelier';
-import type { FocusSessionEntry } from '../state/storage';
+import { FocusSessionEntry, getLocalDateKey, isValidLocalDateKey } from '../state/storage';
 
 export const EMBER_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.4c1.3 4.3 3.7 6.7 8 8-4.3 1.3-6.7 3.7-8 8-1.3-4.3-3.7-6.7-8-8 4.3-1.3 6.7-3.7 8-8z"/></svg>`;
 
@@ -186,4 +186,143 @@ export function renderCedarShelfSvg(sessions: FocusSessionEntry[], progress: Pro
       ${lanternsSvg}
     </svg>
   `;
+}
+
+export interface QuietDaysMosaicResult {
+  svg: string;
+  activeDaysCount: number;
+  defaultReadout: string;
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * 12-Week Warm Amber "Quiet Days" Mosaic (100% inline SVG, DST-safe local dates).
+ * Zero streak counters, zero red/missed guilt states.
+ */
+export function renderQuietDaysMosaicSvg(
+  sessions: FocusSessionEntry[],
+  progress: ProgressionState
+): QuietDaysMosaicResult {
+  const byDay = new Map<string, { mins: number; count: number }>();
+  for (const s of sessions) {
+    if (!s.completed) continue;
+    const key = isValidLocalDateKey(s.localDate) ? s.localDate : getLocalDateKey(new Date(s.timestamp));
+    const prev = byDay.get(key) ?? { mins: 0, count: 0 };
+    byDay.set(key, { mins: prev.mins + Math.max(0, Math.round(s.minutes)), count: prev.count + 1 });
+  }
+  for (const d of progress.quietDays) {
+    if (isValidLocalDateKey(d) && !byDay.has(d)) {
+      byDay.set(d, { mins: 15, count: 1 });
+    }
+  }
+
+  // Calendar-aligned 12 weeks (Mon = 0 .. Sun = 6) ending in the current week (DST-safe local date arithmetic)
+  const now = new Date();
+  const todayY = now.getFullYear();
+  const todayM = now.getMonth();
+  const todayD = now.getDate();
+  const todayKey = getLocalDateKey(now);
+  const todayDow = (now.getDay() + 6) % 7; // Mon=0 .. Sun=6
+  const totalCols = 12;
+  const startOffset = (totalCols - 1) * 7 + todayDow;
+
+  const leftPad = 22;
+  const topPad = 16;
+  const cellSize = 12;
+  const cellGap = 3.5;
+  const step = cellSize + cellGap;
+  const width = leftPad + totalCols * step + 4;
+  const height = topPad + 7 * step + 4;
+
+  const fills = [
+    'rgba(255, 244, 225, 0.055)',
+    '#6a4224',
+    '#b1703b',
+    '#e7a968',
+    '#f6cb8b',
+  ];
+
+  const monthLabels: string[] = [];
+  const cells: string[] = [];
+  let lastMonth = -1;
+  let activeDaysInWindow = 0;
+
+  for (let col = 0; col < totalCols; col++) {
+    for (let row = 0; row < 7; row++) {
+      const daysBack = startOffset - (col * 7 + row);
+      const cellDate = new Date(todayY, todayM, todayD - daysBack);
+      const x = leftPad + col * step;
+      const y = topPad + row * step;
+
+      if (row === 0) {
+        const m = cellDate.getMonth();
+        if (m !== lastMonth) {
+          lastMonth = m;
+          monthLabels.push(
+            `<text x="${x}" y="11" fill="rgba(248,243,235,0.52)" font-family="JetBrains Mono Variable, ui-monospace, monospace" font-size="9.5">${MONTH_SHORT[m]}</text>`
+          );
+        }
+      }
+
+      // Future cells after today in the final week
+      if (daysBack < 0) {
+        cells.push(
+          `<rect x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" rx="3.5" fill="none" stroke="rgba(255,244,225,0.06)" stroke-dasharray="2 2" aria-hidden="true"/>`
+        );
+        continue;
+      }
+
+      const key = getLocalDateKey(cellDate);
+      const stats = byDay.get(key);
+      const mins = stats?.mins ?? 0;
+      const count = stats?.count ?? 0;
+      if (mins > 0) activeDaysInWindow += 1;
+
+      const level = mins >= 120 ? 4 : mins >= 60 ? 3 : mins >= 30 ? 2 : mins > 0 ? 1 : 0;
+      const isToday = key === todayKey;
+      const niceDate = `${MONTH_SHORT[cellDate.getMonth()]} ${cellDate.getDate()}`;
+      const label =
+        mins > 0
+          ? `${niceDate} · ${mins}m focused (${count} ${count === 1 ? 'block' : 'blocks'})`
+          : `${niceDate}${isToday ? ' (Today)' : ''} · Rest day`;
+      const safeLabel = label.replace(/[<>&"']/g, '');
+
+      const stroke = isToday
+        ? 'stroke="#f4c382" stroke-width="1.4"'
+        : level > 0
+          ? 'stroke="rgba(255,248,236,0.16)" stroke-width="0.8"'
+          : 'stroke="rgba(255,244,225,0.08)" stroke-width="0.8"';
+
+      cells.push(
+        `<rect class="mosaic-cell" tabindex="0" role="button" aria-label="${safeLabel}" data-mosaic-label="${safeLabel}" x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" rx="3.5" fill="${fills[level]}" ${stroke}><title>${safeLabel}</title></rect>`
+      );
+    }
+  }
+
+  const weekdayLabels = [
+    { row: 0, text: 'M' },
+    { row: 2, text: 'W' },
+    { row: 4, text: 'F' },
+  ]
+    .map(
+      (d) =>
+        `<text x="4" y="${topPad + d.row * step + 11}" fill="rgba(248,243,235,0.44)" font-family="JetBrains Mono Variable, ui-monospace, monospace" font-size="9">${d.text}</text>`
+    )
+    .join('');
+
+  const defaultReadout =
+    activeDaysInWindow === 0
+      ? 'Each day you finish a focus block lights an amber tile. No streaks to break.'
+      : `Tap or hover any tile · ${activeDaysInWindow} quiet ${activeDaysInWindow === 1 ? 'day' : 'days'} in the last 12 weeks`;
+
+  const svg = `
+    <svg class="quiet-mosaic-svg" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="12-week Quiet Days mosaic showing ${activeDaysInWindow} focused days">
+      ${monthLabels.join('')}
+      ${weekdayLabels}
+      ${cells.join('')}
+    </svg>
+  `;
+
+  return { svg, activeDaysCount: activeDaysInWindow, defaultReadout };
 }

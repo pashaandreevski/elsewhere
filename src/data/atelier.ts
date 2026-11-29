@@ -68,7 +68,7 @@ export const LIGHTING_MODES: LightingModeDef[] = [
   {
     id: 'candlelight',
     label: 'Candlelight',
-    shortLabel: 'Candle',
+    shortLabel: 'Candlelight',
     subtitle: 'Warm 2200K glow',
     cost: 40,
     swatch: 'linear-gradient(135deg, #2b150a 0%, #b56024 52%, #f4b262 100%)',

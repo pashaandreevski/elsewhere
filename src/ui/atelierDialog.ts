@@ -7,7 +7,7 @@ import {
   formatFocusHours,
   getSealProgress,
 } from '../data/atelier';
-import { EMBER_SVG, SEAL_ICONS, renderCedarShelfSvg } from '../visuals/keepsakeShelf';
+import { EMBER_SVG, SEAL_ICONS, renderCedarShelfSvg, renderQuietDaysMosaicSvg } from '../visuals/keepsakeShelf';
 import type { FocusSessionEntry } from '../state/storage';
 
 export type AtelierTab = 'shop' | 'keepsakes';
@@ -24,18 +24,23 @@ export interface AtelierRenderContext {
   hasBackup: boolean;
   confirmReset: boolean;
   demoOpen: boolean;
+  blurPostcardGoal: boolean;
+  hasIntention: boolean;
   channelIcons: Record<ChannelId, string>;
 }
 
 const PREVIEW_PLAY_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>`;
 const PREVIEW_STOP_SVG = `<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`;
+const LOCK_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const POSTCARD_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L9 18"/></svg>`;
 
 function esc(str: string): string {
   return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function formatShortDate(iso: string): string {
@@ -182,9 +187,10 @@ export function renderAtelierDialogContent(ctx: AtelierRenderContext): string {
                                 type="button"
                                 class="${canAfford ? 'btn-primary' : 'atelier-btn-locked'} atelier-btn"
                                 data-buy-sound="${id}"
+                                aria-label="${canAfford ? `Unlock ${esc(ch.label)} for ${cost} Embers` : `${esc(ch.label)} locked — need ${cost - progress.embers} more Embers`}"
                                 title="${canAfford ? `Unlock ${esc(ch.label)}` : `Need ${cost - progress.embers} more Embers`}"
                               >
-                                ${cost} ✦
+                                ${canAfford ? `Unlock · ${cost} ✦` : `${LOCK_SVG}<span>${cost} ✦</span>`}
                               </button>
                             `
                         }
@@ -236,9 +242,10 @@ export function renderAtelierDialogContent(ctx: AtelierRenderContext): string {
                                 type="button"
                                 class="${canAfford ? 'btn-primary' : 'atelier-btn-locked'} atelier-btn"
                                 data-buy-light="${mode.id}"
+                                aria-label="${canAfford ? `Unlock ${esc(mode.label)} for ${mode.cost} Embers` : `${esc(mode.label)} locked — need ${mode.cost - progress.embers} more Embers`}"
                                 title="${canAfford ? `Unlock ${esc(mode.label)}` : `Need ${mode.cost - progress.embers} more Embers`}"
                               >
-                                ${mode.cost} ✦
+                                ${canAfford ? `Unlock ${mode.cost} ✦` : `${LOCK_SVG}<span>${mode.cost} ✦</span>`}
                               </button>
                             `
                         }
@@ -284,11 +291,46 @@ export function renderAtelierDialogContent(ctx: AtelierRenderContext): string {
               <p class="shelf-caption">
                 ${
                   completedCount === 0
-                    ? 'Finish a 15-minute focus block to light your first brass tea-light.'
-                    : 'Tea-Light 15m · Taper 30m · Storm-Lantern 45m · Stone Lantern 60m'
+                    ? 'Top shelf: Atelier curios · Bottom shelf: Finish a 15m block to light your first brass tea&#8209;light.'
+                    : 'Top shelf: Atelier curios · Bottom shelf: <span class="nowrap">Tea&#8209;Light 15m</span> · <span class="nowrap">Taper 30m</span> · <span class="nowrap">Storm 45m</span> · <span class="nowrap">Stone 60m</span>'
                 }
               </p>
+              <div class="postcard-bar">
+                <button type="button" id="btn-export-postcard" class="btn-secondary postcard-btn">
+                  ${POSTCARD_SVG}<span>Save Postcard PNG</span>
+                </button>
+                ${
+                  ctx.hasIntention
+                    ? `<label class="postcard-blur-toggle">
+                        <input id="chk-blur-goal" type="checkbox" ${ctx.blurPostcardGoal ? 'checked' : ''} />
+                        <span>Blur focus goal</span>
+                      </label>`
+                    : `<span class="postcard-hint">1200×630 offline keepsake</span>`
+                }
+              </div>
             </section>
+
+            ${(() => {
+              const mosaic = renderQuietDaysMosaicSvg(ctx.sessions, progress);
+              return `
+                <section class="shelf-card quiet-mosaic-card" aria-label="12-Week Quiet Days">
+                  <div class="atelier-section-head">
+                    <h2 class="atelier-section-title">Quiet Days · 12 Weeks</h2>
+                    <div class="mosaic-legend" aria-hidden="true">
+                      <span>Less</span>
+                      <i style="background:rgba(255,244,225,0.07)"></i>
+                      <i style="background:#6a4224"></i>
+                      <i style="background:#b1703b"></i>
+                      <i style="background:#e7a968"></i>
+                      <i style="background:#f6cb8b"></i>
+                      <span>More</span>
+                    </div>
+                  </div>
+                  ${mosaic.svg}
+                  <p id="mosaic-readout" class="shelf-caption mosaic-readout" data-default="${esc(mosaic.defaultReadout)}">${esc(mosaic.defaultReadout)}</p>
+                </section>
+              `;
+            })()}
 
             <section class="atelier-section" aria-label="Sanctuary Seals">
               <div class="atelier-section-head">

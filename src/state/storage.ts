@@ -29,6 +29,8 @@ export interface CustomMix {
   createdAt: string;
 }
 
+export type SessionOutcome = 'shipped' | 'in-progress' | 'next-step';
+
 export interface FocusSessionEntry {
   id: string;
   timestamp: string;
@@ -39,6 +41,7 @@ export interface FocusSessionEntry {
   minutes: number;
   completed: boolean;
   embersEarned?: number;
+  outcome?: SessionOutcome;
   isDemo?: boolean;
 }
 
@@ -86,10 +89,17 @@ const VALID_SOUNDS = new Set<string>(ATELIER_CHANNELS.map((c) => c.id));
 const VALID_LIGHTS = new Set<string>(LIGHTING_MODES.map((l) => l.id));
 const VALID_SEALS = new Set<string>(SANCTUARY_SEALS.map((s) => s.id));
 
+const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isValidLocalDateKey(value: unknown): value is string {
+  return typeof value === 'string' && LOCAL_DATE_RE.test(value);
+}
+
 export function getLocalDateKey(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
+  const safe = Number.isNaN(date.getTime()) ? new Date() : date;
+  const y = safe.getFullYear();
+  const m = String(safe.getMonth() + 1).padStart(2, '0');
+  const d = String(safe.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
@@ -181,7 +191,7 @@ export function loadProgress(
       totalCompletedMinutes: safeInt(parsed.totalCompletedMinutes),
       completedSessionsCount: safeInt(parsed.completedSessionsCount),
       longestSessionMinutes: safeInt(parsed.longestSessionMinutes),
-      quietDays: Array.from(new Set((parsed.quietDays ?? []).filter((d): d is string => typeof d === 'string'))),
+      quietDays: Array.from(new Set((parsed.quietDays ?? []).filter((d): d is string => isValidLocalDateKey(d)))),
       visitedRooms,
       unlockedSounds,
       unlockedLights,
@@ -324,20 +334,27 @@ export function saveSessions(sessions: FocusSessionEntry[]): void {
   }
 }
 
+export function formatOutcomeLabel(outcome?: SessionOutcome): string {
+  if (outcome === 'shipped') return 'Shipped';
+  if (outcome === 'in-progress') return 'In Progress';
+  if (outcome === 'next-step') return 'Next Step';
+  return '—';
+}
+
 export function sessionsToMarkdown(sessions: FocusSessionEntry[]): string {
   const totalMins = sessions.reduce((acc, s) => acc + s.minutes, 0);
   const header = [
     '# Elsewhere Focus Journal',
     `Exported: ${getLocalDateKey()} · Total: ${totalMins}m across ${sessions.length} blocks`,
     '',
-    '| Date | Room | Mode | Duration | Status | Embers | Focus Note |',
-    '|---|---|---|---:|---|---:|---|',
+    '| Date | Room | Mode | Duration | Status | Outcome | Embers | Focus Note |',
+    '|---|---|---|---:|---|---|---:|---|',
   ];
   const rows = sessions.map((s) => {
-    const date = s.localDate || getLocalDateKey(new Date(s.timestamp));
+    const date = isValidLocalDateKey(s.localDate) ? s.localDate : getLocalDateKey(new Date(s.timestamp));
     const safeIntent = (s.intention || '—').replace(/\|/g, '\\|');
     const embers = s.completed ? `+${s.embersEarned ?? calculateSessionEmbers(s.minutes)}` : '0';
-    return `| ${date} | ${s.roomName} | ${s.mood} | ${s.minutes}m | ${s.completed ? 'Completed' : 'Partial'} | ${embers} | ${safeIntent} |`;
+    return `| ${date} | ${s.roomName} | ${s.mood} | ${s.minutes}m | ${s.completed ? 'Completed' : 'Partial'} | ${formatOutcomeLabel(s.outcome)} | ${embers} | ${safeIntent} |`;
   });
   return [...header, ...rows, ''].join('\n');
 }
@@ -380,7 +397,7 @@ export function decodeShareHash(hash: string): SharedMixPayload | null {
     const toneMatch = /^t(\d+)$/.exec(parts[2]);
     const durMatch = /^d(\d+)$/.exec(parts[3]);
     const tone = toneMatch ? Math.max(0, Math.min(1, Number(toneMatch[1]) / 100)) : 0.62;
-    const minutes = durMatch ? Math.max(15, Math.min(120, Number(durMatch[1]))) : 45;
+    const minutes = durMatch ? Math.max(5, Math.min(120, Number(durMatch[1]))) : 45;
     const title = parts[4] ? decodeURIComponent(parts.slice(4).join(':')).slice(0, 48) : undefined;
     return { roomId, mix, tone, minutes, title, hadAtelierLayers };
   } catch {

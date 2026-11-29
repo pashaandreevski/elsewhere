@@ -28,9 +28,12 @@ import {
   getLanternLabel,
 } from './data/atelier';
 import { ElsewhereSoundEngine } from './audio/soundEngine';
+import { MediaSessionBridge } from './audio/mediaSessionBridge';
 import { ROOM_SVGS, RoomAtmosphereCanvas } from './visuals/roomScenes';
 import { EMBER_SVG, SEAL_ICONS } from './visuals/keepsakeShelf';
+import { exportSanctuaryPostcardPng } from './visuals/postcardExport';
 import { AtelierTab, renderAtelierDialogContent } from './ui/atelierDialog';
+import { MiniSanctuaryWindow, MiniWindowSnapshot, isMiniWindowSupported } from './ui/miniWindow';
 import {
   OfflineProgress,
   OfflineStatus,
@@ -44,13 +47,16 @@ import {
 import {
   CustomMix,
   FocusSessionEntry,
+  SessionOutcome,
   clearDemoBackup,
   createDemoBackupIfNeeded,
   createInitialProgress,
   decodeShareHash,
   encodeShareHash,
+  formatOutcomeLabel,
   getLocalDateKey,
   hasDemoBackup,
+  isValidLocalDateKey,
   loadCustomMixes,
   loadPrefs,
   loadProgress,
@@ -72,6 +78,8 @@ interface DispatchNotice {
   embersDelta: number;
   iconSvg: string;
   openTab: AtelierTab;
+  sessionId?: string;
+  sticky?: boolean;
 }
 
 const BASE_TITLE = 'Elsewhere — Quiet Living Rooms You Can Hear';
@@ -98,10 +106,16 @@ const MIXER_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" s
 const SPARK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>`;
 const SHARE_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
 const ZEN_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+const PIP_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="15" rx="2.5"/><rect x="11" y="10" width="8" height="6" rx="1.2" fill="currentColor" stroke="none"/></svg>`;
 const MAIL_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`;
 const COPY_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+const OFFLINE_DL_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>`;
+const OFFLINE_OK_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+const OFFLINE_WARN_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
 
 const engine = new ElsewhereSoundEngine();
+const mediaSession = new MediaSessionBridge();
+const CAN_USE_PIP = isMiniWindowSupported();
 
 const sharedFromUrl = decodeShareHash(window.location.hash);
 const initialPrefs = loadPrefs();
@@ -171,6 +185,7 @@ const state = {
   offlineError: '',
   canInstallApp: false,
   intention: initialPrefs.intention ?? '',
+  intentionPlaceholder: 'What are you focusing on? (optional)',
   draftMixName: '',
   zenMode: false,
   drawerOpen: false,
@@ -178,11 +193,15 @@ const state = {
   atelierOpen: false,
   atelierTab: 'shop' as AtelierTab,
   demoOpen: false,
+  blurPostcardGoal: false,
+  pipOpen: false,
   previewLightId: null as LightingModeId | null,
   confirmReset: false,
   customMixes: initialCustomMixes as CustomMix[],
   sessions: initialSessions as FocusSessionEntry[],
   progress: initialProgress as ProgressionState,
+  timerMode: 'focus' as 'focus' | 'break',
+  preBreakTone: null as number | null,
   timerMinutes: sharedFromUrl?.minutes ?? initialRoom.defaultMinutes,
   timerTotalSec: (sharedFromUrl?.minutes ?? initialRoom.defaultMinutes) * 60,
   timerSecondsLeft: (sharedFromUrl?.minutes ?? initialRoom.defaultMinutes) * 60,
@@ -190,6 +209,8 @@ const state = {
   timerHasStarted: false,
   timerLoggedThisRun: false,
   timerEndAt: null as number | null,
+  closureSessionId: null as string | null,
+  closureEmbers: 0,
   modal: null as null | 'about' | 'breath',
   breathRunning: false,
   breathCycle: 0,
@@ -198,6 +219,8 @@ const state = {
   surpriseIdx: -1,
   toast: '',
 };
+
+let offlineOpId = 0;
 
 let timerInterval: number | null = null;
 let breathInterval: number | null = null;
@@ -247,35 +270,134 @@ async function promptInstallApp(): Promise<void> {
 
 function registerOfflineWorker(): void {
   if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.protocol === 'http:')) {
-    window.addEventListener('load', () => {
+    const reg = () => {
       void navigator.serviceWorker.register('./sw.js').catch(() => undefined);
-    });
+    };
+    if (document.readyState === 'complete') {
+      reg();
+    } else {
+      window.addEventListener('load', reg, { once: true });
+    }
   }
+}
+
+function getOfflineProgressPct(): number {
+  if (state.offlineStatus === 'ready') return 100;
+  if (state.offlineStatus !== 'downloading') return 0;
+  const p = state.offlineProgress;
+  if (!p) return 8;
+  if (p.totalBytes > 0) return Math.max(8, Math.min(100, Math.round((p.doneBytes / p.totalBytes) * 100)));
+  if (p.totalFiles > 0) return Math.max(8, Math.min(100, Math.round((p.doneFiles / p.totalFiles) * 100)));
+  return 8;
+}
+
+function renderOfflineStripInner(): string {
+  const sizeLabel = getOfflineSizeLabel();
+  if (state.offlineStatus === 'downloading') {
+    const p = state.offlineProgress;
+    const pct = getOfflineProgressPct();
+    const sub =
+      p && p.totalFiles > 0
+        ? `${p.doneFiles}/${p.totalFiles} files · ${formatBytes(p.doneBytes)} / ${formatBytes(p.totalBytes)}`
+        : 'Preparing offline copy…';
+    return `
+      <span class="offline-strip-icon is-pulse" aria-hidden="true">${OFFLINE_DL_SVG}</span>
+      <span class="offline-strip-text">
+        <span class="offline-strip-title">Saving for Offline…</span>
+        <span class="offline-strip-sub mono">${escapeHtml(sub)}</span>
+      </span>
+      <span class="offline-strip-pill mono">${pct}%</span>
+      <span class="offline-strip-progress" aria-hidden="true"></span>
+    `;
+  }
+
+  if (state.offlineStatus === 'ready') {
+    const savedSize = state.offlineTotalBytes > 0 ? formatBytes(state.offlineTotalBytes) : sizeLabel;
+    return `
+      <span class="offline-strip-icon" aria-hidden="true">${OFFLINE_OK_SVG}</span>
+      <span class="offline-strip-text">
+        <span class="offline-strip-title">Offline Ready</span>
+        <span class="offline-strip-sub">${escapeHtml(savedSize)} saved · Works without Wi&#8209;Fi</span>
+      </span>
+      <span class="offline-strip-pill"><span class="offline-led" aria-hidden="true"></span>Ready ✓</span>
+    `;
+  }
+
+  if (state.offlineStatus === 'error') {
+    return `
+      <span class="offline-strip-icon" aria-hidden="true">${OFFLINE_WARN_SVG}</span>
+      <span class="offline-strip-text">
+        <span class="offline-strip-title">Offline Save Failed</span>
+        <span class="offline-strip-sub">Check connection and try again</span>
+      </span>
+      <span class="offline-strip-pill">Retry</span>
+    `;
+  }
+
+  if (state.offlineStatus === 'missing') {
+    return `
+      <span class="offline-strip-icon" aria-hidden="true">${OFFLINE_WARN_SVG}</span>
+      <span class="offline-strip-text">
+        <span class="offline-strip-title">Offline Copy Cleared</span>
+        <span class="offline-strip-sub">Browser cleared cache · ${escapeHtml(sizeLabel)}</span>
+      </span>
+      <span class="offline-strip-pill">Re-save</span>
+    `;
+  }
+
+  return `
+    <span class="offline-strip-icon" aria-hidden="true">${OFFLINE_DL_SVG}</span>
+    <span class="offline-strip-text">
+      <span class="offline-strip-title">Offline Mode</span>
+      <span class="offline-strip-sub">Work without Wi&#8209;Fi · ${escapeHtml(sizeLabel)}</span>
+    </span>
+    <span class="offline-strip-pill">Save</span>
+  `;
 }
 
 function updateOfflineButtonDom(): void {
   const btn = document.getElementById('btn-offline-toggle') as HTMLButtonElement | null;
-  if (!btn) return;
-  btn.textContent = getOfflineSwitchLabel();
-  btn.title = getOfflineSwitchTooltip();
-  btn.disabled = state.offlineStatus === 'downloading';
-  btn.classList.toggle('active', state.offlineStatus === 'ready');
+  if (btn) {
+    btn.dataset.offlineState = state.offlineStatus;
+    btn.style.setProperty('--offline-pct', `${getOfflineProgressPct()}%`);
+    btn.title = getOfflineSwitchTooltip();
+    btn.disabled = state.offlineStatus === 'downloading';
+    btn.setAttribute('aria-pressed', String(state.offlineStatus === 'ready'));
+    btn.classList.toggle('active', state.offlineStatus === 'ready');
+    btn.innerHTML = renderOfflineStripInner();
+  }
+  const aboutStatus = document.getElementById('about-offline-status');
+  if (aboutStatus) {
+    aboutStatus.textContent =
+      state.offlineStatus === 'ready'
+        ? 'Ready ✓'
+        : state.offlineStatus === 'downloading'
+          ? state.offlineProgress && state.offlineProgress.totalFiles > 0
+            ? `Saving ${state.offlineProgress.doneFiles}/${state.offlineProgress.totalFiles}`
+            : 'Saving…'
+          : state.offlineStatus === 'error'
+            ? 'Retry needed'
+            : state.offlineStatus === 'missing'
+              ? 'Missing'
+              : 'Off';
+    aboutStatus.classList.toggle('offline-ready-pill', state.offlineStatus === 'ready');
+  }
+  const aboutBtn = document.getElementById('btn-about-offline') as HTMLButtonElement | null;
+  if (aboutBtn) {
+    aboutBtn.disabled = state.offlineStatus === 'downloading';
+    aboutBtn.className = state.offlineStatus === 'ready' ? 'btn-secondary' : 'btn-primary';
+    aboutBtn.textContent =
+      state.offlineStatus === 'ready'
+        ? 'Remove Offline Copy'
+        : state.offlineStatus === 'error'
+          ? 'Retry Offline Download'
+          : `Save for Offline (${getOfflineSizeLabel()})`;
+  }
 }
 
 function getOfflineSizeLabel(): string {
   const bytes = state.offlineTotalBytes || state.offlineManifestBytes;
   return bytes > 0 ? `~${formatBytes(bytes)}` : '~6 MB';
-}
-
-function getOfflineSwitchLabel(): string {
-  if (state.offlineStatus === 'downloading') {
-    const p = state.offlineProgress;
-    return p && p.totalFiles > 0 ? `Offline: Saving ${p.doneFiles}/${p.totalFiles}` : 'Offline: Saving…';
-  }
-  if (state.offlineStatus === 'ready') return 'Offline: Ready ✓';
-  if (state.offlineStatus === 'error') return 'Offline: Retry';
-  if (state.offlineStatus === 'missing') return 'Offline: Missing';
-  return 'Offline: Off';
 }
 
 function getOfflineSwitchTooltip(): string {
@@ -292,16 +414,18 @@ function getOfflineSwitchTooltip(): string {
 }
 
 async function initOfflinePackState(): Promise<void> {
+  const opAtStart = offlineOpId;
   try {
     const info = await getOfflinePackStatus(state.offlineEnabled, {
       savedAt: state.offlineSavedAt || undefined,
       persisted: state.offlinePersisted,
     });
+    if (opAtStart !== offlineOpId) return;
     state.offlineStatus = info.status;
     if (info.totalBytes) state.offlineTotalBytes = info.totalBytes;
     if (info.fileCount) state.offlineFileCount = info.fileCount;
     if (info.persisted !== undefined) state.offlinePersisted = info.persisted;
-    render();
+    updateOfflineButtonDom();
   } catch {
     // Keep current state
   }
@@ -319,9 +443,15 @@ async function initOfflinePackState(): Promise<void> {
   // When offline mode is enabled and online, check for a newer build during idle time
   if (state.offlineEnabled) {
     const runCheck = () => {
+      const bgOp = offlineOpId;
       void checkAndUpdateInBackground(
         state.offlineEnabled,
         (updated) => {
+          // Cancel stale update if user disabled offline mode while download was in flight
+          if (bgOp !== offlineOpId || !state.offlineEnabled) {
+            void disableOfflinePackStorage();
+            return;
+          }
           state.offlineStatus = 'ready';
           state.offlineTotalBytes = updated.totalBytes;
           state.offlineFileCount = updated.fileCount;
@@ -329,12 +459,13 @@ async function initOfflinePackState(): Promise<void> {
           state.offlinePersisted = updated.persisted;
           state.offlineError = '';
           persist();
-          render();
+          updateOfflineButtonDom();
           showToast('Offline copy updated');
         },
         () => {
+          if (bgOp !== offlineOpId || !state.offlineEnabled) return;
           state.offlineStatus = 'missing';
-          render();
+          updateOfflineButtonDom();
         }
       );
     };
@@ -349,9 +480,11 @@ async function initOfflinePackState(): Promise<void> {
 
 async function toggleOfflineMode(): Promise<void> {
   if (state.offlineStatus === 'downloading') return;
+  const myOp = ++offlineOpId;
 
   if (state.offlineStatus === 'ready') {
     await disableOfflinePackStorage();
+    if (myOp !== offlineOpId) return;
     state.offlineEnabled = false;
     state.offlineStatus = 'off';
     state.offlineSavedAt = '';
@@ -372,6 +505,7 @@ async function toggleOfflineMode(): Promise<void> {
 
   try {
     const result = await enableOfflinePackStorage((progress) => {
+      if (myOp !== offlineOpId) return;
       state.offlineProgress = progress;
       updateOfflineButtonDom();
       const aboutProgress = document.getElementById('about-offline-status');
@@ -379,6 +513,7 @@ async function toggleOfflineMode(): Promise<void> {
         aboutProgress.textContent = `Saving ${progress.doneFiles}/${progress.totalFiles} (${formatBytes(progress.doneBytes)} / ${formatBytes(progress.totalBytes)})`;
       }
     });
+    if (myOp !== offlineOpId) return;
     state.offlineEnabled = true;
     state.offlineStatus = 'ready';
     state.offlineProgress = null;
@@ -391,6 +526,7 @@ async function toggleOfflineMode(): Promise<void> {
     render();
     showToast(`Offline copy ready (${formatBytes(result.totalBytes)})`);
   } catch (err) {
+    if (myOp !== offlineOpId) return;
     state.offlineStatus = 'error';
     state.offlineProgress = null;
     state.offlineError = err instanceof Error ? err.message : 'Download failed';
@@ -488,7 +624,7 @@ function hideDispatch(restoreFocus = false): void {
 
 function scheduleDispatchAutoDismiss(): void {
   if (dispatchTimer !== null) window.clearTimeout(dispatchTimer);
-  if (dispatchPaused) return;
+  if (dispatchPaused || activeDispatch?.sticky) return;
   dispatchTimer = window.setTimeout(() => {
     hideDispatch(false);
   }, 6500);
@@ -501,31 +637,52 @@ function isAnyModalOpen(): boolean {
 
 function flushDispatchQueue(): void {
   if (activeDispatch || dispatchQueue.length === 0 || isAnyModalOpen()) return;
+  clearToast();
   const notice = dispatchQueue.shift()!;
   activeDispatch = notice;
   const el = document.getElementById('seal-dispatch') as (HTMLElement & { showPopover?: () => void }) | null;
   if (!el) return;
 
   priorFocusBeforeDispatch = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const closureRow = notice.sessionId
+    ? `
+      <div class="dispatch-closure-row" role="group" aria-label="Session wrap-up">
+        <div class="dispatch-outcomes">
+          <button type="button" class="btn-secondary dispatch-chip" data-dispatch-outcome="shipped">✓ Shipped</button>
+          <button type="button" class="btn-secondary dispatch-chip" data-dispatch-outcome="in-progress">◐ In Progress</button>
+          <button type="button" class="btn-secondary dispatch-chip" data-dispatch-outcome="next-step">→ Next Step</button>
+        </div>
+        <div class="dispatch-next-actions">
+          <button type="button" class="btn-primary dispatch-chip" id="btn-dispatch-break">5m Break</button>
+          <button type="button" class="btn-secondary dispatch-chip" id="btn-dispatch-breath">1-Min Breath</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  el.classList.toggle('has-closure', Boolean(notice.sessionId));
   el.innerHTML = `
-    <div class="dispatch-crest" aria-hidden="true">${notice.iconSvg}</div>
-    <div class="dispatch-body">
-      <div class="dispatch-kicker">${escapeHtml(notice.kicker)}</div>
-      <div class="dispatch-title">${escapeHtml(notice.title)}</div>
-      <div class="dispatch-sub">${escapeHtml(notice.sub)}</div>
+    <div class="dispatch-top-row">
+      <div class="dispatch-crest" aria-hidden="true">${notice.iconSvg}</div>
+      <div class="dispatch-body">
+        <div class="dispatch-kicker">${escapeHtml(notice.kicker)}</div>
+        <div class="dispatch-title">${escapeHtml(notice.title)}</div>
+        <div class="dispatch-sub">${escapeHtml(notice.sub)}</div>
+      </div>
+      <div class="dispatch-actions">
+        ${notice.embersDelta > 0 ? `<span class="dispatch-embers mono">+${notice.embersDelta} ✦</span>` : ''}
+        <button type="button" class="btn-secondary dispatch-view-btn" id="btn-dispatch-open">Atelier</button>
+        <button
+          type="button"
+          class="drawer-close-btn dispatch-close-btn"
+          id="btn-dispatch-close"
+          popovertarget="seal-dispatch"
+          popovertargetaction="hide"
+          aria-label="Dismiss notification"
+        >×</button>
+      </div>
     </div>
-    <div class="dispatch-actions">
-      ${notice.embersDelta > 0 ? `<span class="dispatch-embers mono">+${notice.embersDelta} ✦</span>` : ''}
-      <button type="button" class="btn-secondary dispatch-view-btn" id="btn-dispatch-open">Atelier</button>
-      <button
-        type="button"
-        class="drawer-close-btn dispatch-close-btn"
-        id="btn-dispatch-close"
-        popovertarget="seal-dispatch"
-        popovertargetaction="hide"
-        aria-label="Dismiss notification"
-      >×</button>
-    </div>
+    ${closureRow}
   `;
 
   if (typeof el.showPopover === 'function') {
@@ -540,11 +697,33 @@ function flushDispatchQueue(): void {
 
   document.getElementById('btn-dispatch-open')?.addEventListener('click', () => {
     const tab = notice.openTab;
+    state.closureSessionId = null;
     hideDispatch(false);
     openAtelierDialog(tab);
+    syncMiniWindow();
   });
   document.getElementById('btn-dispatch-close')?.addEventListener('click', () => {
+    state.closureSessionId = null;
     hideDispatch(true);
+    syncMiniWindow();
+  });
+  el.querySelectorAll<HTMLButtonElement>('[data-dispatch-outcome]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applySessionOutcome(btn.dataset.dispatchOutcome as SessionOutcome, notice.sessionId);
+    });
+  });
+  document.getElementById('btn-dispatch-break')?.addEventListener('click', () => {
+    startBreakMode(5);
+  });
+  document.getElementById('btn-dispatch-breath')?.addEventListener('click', () => {
+    state.closureSessionId = null;
+    hideDispatch(false);
+    stopBreathingCycle(false);
+    state.drawerOpen = false;
+    state.modal = 'breath';
+    render();
+    runBreathingCycle();
+    syncMiniWindow();
   });
 
   // Per Modern Web Guidance: announce visible text only + "Actions available"
@@ -594,10 +773,194 @@ function isMixModified(): boolean {
 
 function updateDocumentTitle(): void {
   if (state.timerRunning) {
-    document.title = `${formatTime(state.timerSecondsLeft)} · ${activeRoom().shortName} — Elsewhere`;
+    const prefix = state.timerMode === 'break' ? 'Break ' : '';
+    document.title = `${prefix}${formatTime(state.timerSecondsLeft)} · ${activeRoom().shortName} — Elsewhere`;
   } else {
     document.title = BASE_TITLE;
   }
+}
+
+function syncMediaSessionMetadata(): void {
+  const room = activeRoom();
+  mediaSession.updateMetadata({
+    title: state.intention.trim() || room.name,
+    artist: 'Elsewhere',
+    album: room.mood,
+    imageUrl: room.imageUrl,
+  });
+}
+
+function getMiniWindowSnapshot(): MiniWindowSnapshot {
+  const room = activeRoom();
+  const total = Math.max(1, state.timerTotalSec);
+  const progressPct = Math.round(Math.max(0, Math.min(100, ((total - state.timerSecondsLeft) / total) * 100)));
+  return {
+    roomName: room.name,
+    roomShortName: room.shortName,
+    roomImageUrl: room.imageUrl,
+    accent: room.accent,
+    activeLight: effectiveLighting(),
+    intention: state.intention,
+    timerText: formatTime(state.timerSecondsLeft),
+    progressPct,
+    timerMode: state.timerMode,
+    timerRunning: state.timerRunning,
+    timerHasStarted: state.timerHasStarted,
+    audioPlaying: engine.playing,
+    closureSessionId: state.closureSessionId,
+    closureEmbers: state.closureEmbers,
+  };
+}
+
+const miniWindow = new MiniSanctuaryWindow({
+  onToggleAudio: () => {
+    audioUnlocked = true;
+    void engine.togglePlay().then(() => syncPlayButtons());
+  },
+  onToggleTimer: () => {
+    startOrPauseTimer();
+  },
+  onExtendTimer: () => {
+    extendTimer(5);
+  },
+  onStartBreak: () => {
+    startBreakMode(5);
+  },
+  onSelectOutcome: (outcome) => {
+    applySessionOutcome(outcome, state.closureSessionId ?? undefined);
+  },
+  onClosed: () => {
+    state.pipOpen = false;
+    const btn = document.getElementById('btn-pip');
+    if (btn) {
+      btn.classList.remove('on');
+      btn.setAttribute('aria-pressed', 'false');
+    }
+  },
+});
+
+function syncMiniWindow(): void {
+  miniWindow.sync(getMiniWindowSnapshot());
+}
+
+async function toggleMiniWindow(): Promise<void> {
+  if (!CAN_USE_PIP) return;
+  try {
+    const opened = await miniWindow.toggle(getMiniWindowSnapshot());
+    state.pipOpen = opened;
+    const btn = document.getElementById('btn-pip');
+    if (btn) {
+      btn.classList.toggle('on', opened);
+      btn.setAttribute('aria-pressed', String(opened));
+    }
+  } catch {
+    showToast('Mini Window was blocked by the browser');
+  }
+}
+
+function cycleRoomStep(delta: 1 | -1): void {
+  const idx = ROOMS.findIndex((r) => r.id === state.roomId);
+  const next = ROOMS[(idx + delta + ROOMS.length) % ROOMS.length];
+  if (next) selectRoom(next.id, engine.playing);
+}
+
+function reconcileProgressFromSessions(): void {
+  const completed = state.sessions.filter((s) => s.completed);
+  state.progress.completedSessionsCount = completed.length;
+  state.progress.totalCompletedMinutes = completed.reduce((acc, s) => acc + Math.max(0, Math.round(s.minutes)), 0);
+  state.progress.longestSessionMinutes = completed.reduce((acc, s) => Math.max(acc, Math.round(s.minutes)), 0);
+  state.progress.quietDays = Array.from(
+    new Set(
+      completed.map((s) =>
+        isValidLocalDateKey(s.localDate) ? s.localDate : getLocalDateKey(new Date(s.timestamp))
+      )
+    )
+  );
+  persistProgress();
+}
+
+function applySessionOutcome(outcome: SessionOutcome, sessionId?: string): void {
+  const targetId = sessionId ?? state.closureSessionId;
+  const entry = targetId ? state.sessions.find((s) => s.id === targetId) : state.sessions[0];
+  if (entry) {
+    entry.outcome = outcome;
+    saveSessions(state.sessions);
+  }
+  state.closureSessionId = null;
+  hideDispatch(false);
+
+  if (outcome === 'shipped') {
+    state.intention = '';
+    state.intentionPlaceholder = 'What are you focusing on? (optional)';
+    persist();
+    render();
+    syncMediaSessionMetadata();
+    syncMiniWindow();
+    showToast('Marked Shipped — clean slate for your next block');
+  } else if (outcome === 'in-progress') {
+    render();
+    syncMiniWindow();
+    showToast('Saved In Progress — focus goal kept');
+  } else {
+    state.intention = '';
+    state.intentionPlaceholder = 'Next step for your next block...';
+    persist();
+    render();
+    syncMediaSessionMetadata();
+    syncMiniWindow();
+    const inp = document.getElementById('intention-input') as HTMLInputElement | null;
+    inp?.focus();
+    showToast('Set your next step for the upcoming block');
+  }
+}
+
+function startBreakMode(minutes = 5): void {
+  stopTimerInterval();
+  state.closureSessionId = null;
+  hideDispatch(false);
+  if (state.preBreakTone === null) {
+    state.preBreakTone = state.tone;
+    const softer = Math.max(0.22, Number((state.tone - 0.14).toFixed(2)));
+    state.tone = softer;
+    engine.setTone(softer);
+    syncToneVisual();
+  }
+  state.timerMode = 'break';
+  state.timerTotalSec = minutes * 60;
+  state.timerSecondsLeft = minutes * 60;
+  state.timerHasStarted = true;
+  state.timerLoggedThisRun = false;
+  state.timerRunning = true;
+  state.timerEndAt = Date.now() + state.timerSecondsLeft * 1000;
+  if (state.voiceCuesEnabled) {
+    engine.playVoiceCue(VOICE_CUES.break.url);
+  }
+  updateDocumentTitle();
+  startCountdownTick();
+  render();
+  syncMiniWindow();
+  showToast(`${minutes}m Break started — rest your eyes`);
+}
+
+function endBreakMode(naturalComplete = false): void {
+  stopTimerInterval();
+  if (state.preBreakTone !== null) {
+    state.tone = state.preBreakTone;
+    state.preBreakTone = null;
+    engine.setTone(state.tone);
+    syncToneVisual();
+  }
+  state.timerMode = 'focus';
+  state.timerHasStarted = false;
+  state.timerLoggedThisRun = false;
+  state.timerTotalSec = state.timerMinutes * 60;
+  state.timerSecondsLeft = state.timerTotalSec;
+  if (naturalComplete) {
+    engine.playSealChime();
+    showToast('5m Break complete — ready for your next focus block');
+  }
+  render();
+  syncMiniWindow();
 }
 
 function syncToneVisual(): void {
@@ -710,6 +1073,7 @@ function selectRoom(roomId: RoomId, startAudio = true): void {
     ensureAudioPlaying();
   }
   updateDocumentTitle();
+  syncMediaSessionMetadata();
   persist();
 
   if (wasNewRoom) {
@@ -727,6 +1091,7 @@ function selectRoom(roomId: RoomId, startAudio = true): void {
     }
   }
   render();
+  syncMiniWindow();
 }
 
 function applySurpriseRecipe(): void {
@@ -749,6 +1114,7 @@ function applySurpriseRecipe(): void {
   syncEngineAndVisuals();
   atmosphere?.setRoom(recipe.roomId);
   ensureAudioPlaying();
+  syncMediaSessionMetadata();
   persist();
 
   const { newlyEarned, bonusEmbers } = awardSealsAndNotify(true);
@@ -763,6 +1129,7 @@ function applySurpriseRecipe(): void {
     });
   }
   render();
+  syncMiniWindow();
   showToast(`✦ ${recipe.title}`);
 }
 
@@ -778,7 +1145,7 @@ async function copyShareLink(): Promise<void> {
   window.history.replaceState(null, '', hash);
   try {
     await navigator.clipboard.writeText(url);
-    showToast('Room mix link copied — works offline too');
+    showToast('Mix link copied — opens this exact room & sliders');
   } catch {
     showToast('Mix URL updated in address bar');
   }
@@ -794,6 +1161,30 @@ function stopTimerInterval(): void {
   updateDocumentTitle();
 }
 
+function tickTimerNow(): void {
+  if (!state.timerRunning || state.timerEndAt === null) return;
+  const remaining = Math.max(0, Math.ceil((state.timerEndAt - Date.now()) / 1000));
+  if (remaining !== state.timerSecondsLeft) {
+    state.timerSecondsLeft = remaining;
+    updateTimerDom();
+    updateDocumentTitle();
+  }
+  if (remaining <= 0) {
+    stopTimerInterval();
+    state.timerHasStarted = false;
+    if (state.timerMode === 'break') {
+      endBreakMode(true);
+    } else {
+      completeSession();
+    }
+  }
+}
+
+function startCountdownTick(): void {
+  if (timerInterval !== null) window.clearInterval(timerInterval);
+  timerInterval = window.setInterval(tickTimerNow, 250);
+}
+
 function startOrPauseTimer(): void {
   if (state.timerRunning) {
     if (state.timerEndAt !== null) {
@@ -801,12 +1192,14 @@ function startOrPauseTimer(): void {
     }
     stopTimerInterval();
     render();
+    syncMiniWindow();
     return;
   }
 
+  state.closureSessionId = null;
   const isFreshStart = !state.timerHasStarted || state.timerSecondsLeft <= 0;
   if (state.timerSecondsLeft <= 0) {
-    state.timerTotalSec = state.timerMinutes * 60;
+    state.timerTotalSec = (state.timerMode === 'break' ? 5 : state.timerMinutes) * 60;
     state.timerSecondsLeft = state.timerTotalSec;
   }
 
@@ -814,28 +1207,17 @@ function startOrPauseTimer(): void {
   if (isFreshStart) state.timerLoggedThisRun = false;
   state.timerRunning = true;
   state.timerEndAt = Date.now() + state.timerSecondsLeft * 1000;
-  ensureAudioPlaying();
-
-  if (isFreshStart && state.voiceCuesEnabled) {
-    engine.playVoiceCue(VOICE_CUES.start.url);
+  if (state.timerMode === 'focus') {
+    ensureAudioPlaying();
+    if (isFreshStart && state.voiceCuesEnabled) {
+      engine.playVoiceCue(VOICE_CUES.start.url);
+    }
   }
 
   updateDocumentTitle();
-  timerInterval = window.setInterval(() => {
-    if (state.timerEndAt === null) return;
-    const remaining = Math.max(0, Math.ceil((state.timerEndAt - Date.now()) / 1000));
-    if (remaining !== state.timerSecondsLeft) {
-      state.timerSecondsLeft = remaining;
-      updateTimerDom();
-      updateDocumentTitle();
-    }
-    if (remaining <= 0) {
-      stopTimerInterval();
-      state.timerHasStarted = false;
-      completeSession();
-    }
-  }, 250);
+  startCountdownTick();
   render();
+  syncMiniWindow();
 }
 
 function extendTimer(extraMinutes = 5): void {
@@ -851,12 +1233,17 @@ function extendTimer(extraMinutes = 5): void {
 }
 
 function resetTimer(): void {
+  if (state.timerMode === 'break') {
+    endBreakMode(false);
+    return;
+  }
   stopTimerInterval();
   state.timerHasStarted = false;
   state.timerLoggedThisRun = false;
   state.timerTotalSec = state.timerMinutes * 60;
   state.timerSecondsLeft = state.timerTotalSec;
   render();
+  syncMiniWindow();
 }
 
 function completeSession(overrideMinutes?: number, isDemo = false): void {
@@ -907,6 +1294,8 @@ function completeSession(overrideMinutes?: number, isDemo = false): void {
   }
 
   const primarySeal: SealId | null = newlyEarned[0]?.id ?? null;
+  state.closureSessionId = entry.id;
+  state.closureEmbers = totalAwarded;
   const notice: DispatchNotice =
     newlyEarned.length > 1
       ? {
@@ -916,6 +1305,8 @@ function completeSession(overrideMinutes?: number, isDemo = false): void {
           embersDelta: totalAwarded,
           iconSvg: SEAL_ICONS[primarySeal!],
           openTab: 'keepsakes',
+          sessionId: entry.id,
+          sticky: true,
         }
       : newlyEarned.length === 1
         ? {
@@ -925,6 +1316,8 @@ function completeSession(overrideMinutes?: number, isDemo = false): void {
             embersDelta: totalAwarded,
             iconSvg: SEAL_ICONS[primarySeal!],
             openTab: 'keepsakes',
+            sessionId: entry.id,
+            sticky: true,
           }
         : {
             kicker: 'Session Complete',
@@ -933,10 +1326,13 @@ function completeSession(overrideMinutes?: number, isDemo = false): void {
             embersDelta: totalAwarded,
             iconSvg: EMBER_SVG,
             openTab: 'shop',
+            sessionId: entry.id,
+            sticky: true,
           };
 
   render();
   pulseEmberPill();
+  syncMiniWindow();
   enqueueDispatch(notice);
 }
 
@@ -988,6 +1384,7 @@ function updateTimerDom(): void {
     bar.value = pct;
     bar.setAttribute('aria-valuetext', `${formatted} remaining`);
   }
+  syncMiniWindow();
 }
 
 function stopLightPreview(): void {
@@ -1159,7 +1556,7 @@ function handleDemoAction(action: string): void {
     stopLightPreview();
     clearDemoBackup();
     state.progress = createInitialProgress(state.roomId);
-    state.sessions = state.sessions.filter((s) => !s.isDemo);
+    state.sessions = [];
     state.mix = clampLockedAtelierLayers(state.mix, []);
     saveProgress(state.progress);
     saveSessions(state.sessions);
@@ -1214,6 +1611,8 @@ function renderAtelierDialog(): void {
     hasBackup: hasDemoBackup(),
     confirmReset: state.confirmReset,
     demoOpen: state.demoOpen,
+    blurPostcardGoal: state.blurPostcardGoal,
+    hasIntention: state.intention.trim().length > 0,
     channelIcons: CHANNEL_ICONS,
   });
 
@@ -1314,6 +1713,52 @@ function renderAtelierDialog(): void {
       handleDemoAction(btn.dataset.demoAction ?? '');
     });
   });
+
+  dialog.querySelector('#chk-blur-goal')?.addEventListener('change', (e) => {
+    state.blurPostcardGoal = (e.target as HTMLInputElement).checked;
+  });
+
+  dialog.querySelector('#btn-export-postcard')?.addEventListener('click', () => {
+    const btn = dialog.querySelector('#btn-export-postcard') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    void exportSanctuaryPostcardPng({
+      room: activeRoom(),
+      activeLight: state.progress.activeLight,
+      mix: state.mix,
+      muted: state.muted,
+      tone: state.tone,
+      intention: state.intention,
+      blurGoal: state.blurPostcardGoal,
+      progress: state.progress,
+    })
+      .then(() => {
+        showToast('Saved Sanctuary Postcard (.png)');
+      })
+      .catch(() => {
+        showToast('Could not generate Postcard PNG');
+      })
+      .finally(() => {
+        if (btn) btn.disabled = false;
+      });
+  });
+
+  const readoutEl = dialog.querySelector<HTMLElement>('#mosaic-readout');
+  if (readoutEl) {
+    const defaultText = readoutEl.dataset.default ?? readoutEl.textContent ?? '';
+    dialog.querySelectorAll<SVGRectElement>('.mosaic-cell').forEach((cell) => {
+      const label = cell.dataset.mosaicLabel;
+      if (!label) return;
+      const show = () => {
+        readoutEl.textContent = label;
+      };
+      cell.addEventListener('pointerenter', show);
+      cell.addEventListener('focus', show);
+      cell.addEventListener('click', show);
+    });
+    dialog.querySelector('.quiet-mosaic-svg')?.addEventListener('pointerleave', () => {
+      readoutEl.textContent = defaultText;
+    });
+  }
 }
 
 function stopBreathingCycle(rerender = false): void {
@@ -1395,7 +1840,8 @@ function escapeHtml(str: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function downloadMarkdownLog(): void {
@@ -1406,7 +1852,7 @@ function downloadMarkdownLog(): void {
   a.href = url;
   a.download = `elsewhere-journal-${getLocalDateKey()}.md`;
   a.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   showToast('Exported Focus Journal (.md)');
 }
 
@@ -1518,6 +1964,32 @@ function mountShell(): void {
     }
   });
 
+  engine.onPlaybackChange((playing) => {
+    mediaSession.setPlaying(playing);
+    syncPlayButtons();
+    syncMiniWindow();
+  });
+
+  mediaSession.bindActions({
+    onPlay: () => {
+      audioUnlocked = true;
+      void engine.play().then(() => syncPlayButtons());
+    },
+    onPause: () => {
+      engine.pause();
+      syncPlayButtons();
+    },
+    onPrevRoom: () => cycleRoomStep(-1),
+    onNextRoom: () => cycleRoomStep(1),
+  });
+  syncMediaSessionMetadata();
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.timerRunning) {
+      tickTimerNow();
+    }
+  });
+
   const dispatchEl = document.getElementById('seal-dispatch');
   if (dispatchEl) {
     dispatchEl.addEventListener('pointerenter', () => {
@@ -1576,6 +2048,8 @@ function captureUiState() {
     drawerScroll: document.querySelector<HTMLElement>('.drawer-body')?.scrollTop ?? 0,
     logScroll: document.querySelector<HTMLElement>('.log-list')?.scrollTop ?? 0,
     stripScroll: document.querySelector<HTMLElement>('.room-strip')?.scrollLeft ?? 0,
+    aboutScroll: document.querySelector<HTMLElement>('.about-scroll-body')?.scrollTop ?? 0,
+    prefsScroll: document.querySelector<HTMLElement>('.pref-pills')?.scrollLeft ?? 0,
   };
 }
 
@@ -1586,6 +2060,10 @@ function restoreUiState(snap: ReturnType<typeof captureUiState>): void {
   if (logList) logList.scrollTop = snap.logScroll;
   const roomStrip = document.querySelector<HTMLElement>('.room-strip');
   if (roomStrip) roomStrip.scrollLeft = snap.stripScroll;
+  const aboutScroll = document.querySelector<HTMLElement>('.about-scroll-body');
+  if (aboutScroll) aboutScroll.scrollTop = snap.aboutScroll;
+  const prefsScroll = document.querySelector<HTMLElement>('.pref-pills');
+  if (prefsScroll) prefsScroll.scrollLeft = snap.prefsScroll;
 
   // Do not steal focus if native Atelier dialog is open
   const dialog = document.getElementById('atelier-dialog') as HTMLDialogElement | null;
@@ -1665,9 +2143,22 @@ function render(): void {
           >
             <span class="ember-glyph">${EMBER_SVG}</span>
             <span class="ember-count mono">${state.progress.embers}</span>
-            <span class="ember-unit">Embers</span>
+            <span class="ember-unit">${state.progress.embers === 0 ? '· Atelier' : 'Embers'}</span>
             ${state.progress.hasUnseenSeal ? '<span class="seal-pip" aria-hidden="true"></span>' : ''}
           </button>
+          ${
+            CAN_USE_PIP
+              ? `<button
+                  id="btn-pip"
+                  class="icon-btn pip-btn ${state.pipOpen ? 'on' : ''}"
+                  title="Mini Window — Float timer & sound over other apps (P)"
+                  aria-label="Toggle Mini Window"
+                  aria-pressed="${state.pipOpen}"
+                >
+                  ${PIP_SVG}
+                </button>`
+              : ''
+          }
           <button
             id="btn-zen"
             class="icon-btn zen-btn ${state.zenMode ? 'on' : ''}"
@@ -1693,20 +2184,20 @@ function render(): void {
             class="intention-inline"
             type="text"
             aria-label="Focus intention"
-            placeholder="What are you focusing on? (optional)"
+            placeholder="${escapeHtml(state.intentionPlaceholder)}"
             value="${escapeHtml(state.intention)}"
           />
         </section>
       </main>
 
       <footer class="dock-wrap">
-        <div class="sanctuary-dock" role="region" aria-label="Sanctuary controls">
+        <div class="sanctuary-dock ${state.timerMode === 'break' ? 'is-break-mode' : ''}" role="region" aria-label="Sanctuary controls">
           <progress
             id="dock-progress"
             class="dock-progress"
             value="${progressPct}"
             max="100"
-            aria-label="Focus session progress"
+            aria-label="${state.timerMode === 'break' ? 'Break progress' : 'Focus session progress'}"
             aria-valuetext="${formatTime(state.timerSecondsLeft)} remaining"
           ></progress>
 
@@ -1722,35 +2213,43 @@ function render(): void {
           <div class="dock-divider" aria-hidden="true"></div>
 
           <div class="chrono-cluster">
+            ${state.timerMode === 'break' ? '<span class="break-badge">Break</span>' : ''}
             <div id="timer-display" class="timer-display">${formatTime(state.timerSecondsLeft)}</div>
 
-            <button
-              id="btn-mobile-dur"
-              class="btn-secondary mobile-dur-btn"
-              title="Change focus duration (earns +${calculateSessionEmbers(state.timerMinutes)} Embers)"
-            >
-              ${state.timerMinutes}m ▾
-            </button>
+            ${
+              state.timerMode === 'focus'
+                ? `<button
+                    id="btn-mobile-dur"
+                    class="btn-secondary mobile-dur-btn"
+                    title="Change focus duration (earns +${calculateSessionEmbers(state.timerMinutes)} Embers)"
+                  >
+                    ${state.timerMinutes}m ▾
+                  </button>`
+                : ''
+            }
 
             <button id="btn-timer-toggle" class="btn-primary">${timerCta}</button>
 
             ${
-              state.timerHasStarted
-                ? `<button id="btn-timer-extend" class="btn-secondary" title="Add 5 minutes">+5m</button>
-                   <button id="btn-timer-reset" class="btn-secondary" title="Reset timer">Reset</button>`
-                : `<div class="duration-chips" role="group" aria-label="Focus length">
-                    ${FOCUS_DURATIONS.map(
-                      (mins) => `
-                      <button
-                        class="preset-chip ${state.timerMinutes === mins ? 'active' : ''}"
-                        data-mins="${mins}"
-                        title="${mins} minutes · Earns +${calculateSessionEmbers(mins)} Embers"
-                      >
-                        ${mins}m
-                      </button>
-                    `
-                    ).join('')}
-                  </div>`
+              state.timerMode === 'break'
+                ? `<button id="btn-break-breath" class="btn-secondary" title="1-Minute Breathing Reset">Breathe</button>
+                   <button id="btn-timer-reset" class="btn-secondary" title="End break and return to focus">Skip</button>`
+                : state.timerHasStarted
+                  ? `<button id="btn-timer-extend" class="btn-secondary" title="Add 5 minutes">+5m</button>
+                     <button id="btn-timer-reset" class="btn-secondary" title="Reset timer">Reset</button>`
+                  : `<div class="duration-chips" role="group" aria-label="Focus length">
+                      ${FOCUS_DURATIONS.map(
+                        (mins) => `
+                        <button
+                          class="preset-chip ${state.timerMinutes === mins ? 'active' : ''}"
+                          data-mins="${mins}"
+                          title="${mins} minutes · Earns +${calculateSessionEmbers(mins)} Embers"
+                        >
+                          ${mins}m
+                        </button>
+                      `
+                      ).join('')}
+                    </div>`
             }
           </div>
 
@@ -1801,15 +2300,7 @@ function render(): void {
             Journal${state.sessions.length > 0 ? ` (${state.sessions.length})` : ''}
           </button>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          ${
-            state.drawerTab === 'mixer'
-              ? `<button id="btn-stereo-toggle" class="btn-secondary ${state.showStereo ? 'active' : ''}" style="min-height:36px;padding:6px 11px;" title="Adjust left/right stereo balance">Stereo</button>
-                 ${isMixModified() ? `<button id="btn-reset-mix" class="btn-secondary" style="min-height:36px;padding:6px 11px;">Reset</button>` : ''}`
-              : ''
-          }
-          <button id="btn-drawer-close" class="drawer-close-btn" aria-label="Close panel">×</button>
-        </div>
+        <button id="btn-drawer-close" class="drawer-close-btn" aria-label="Close panel">×</button>
       </div>
 
       <div class="drawer-body">
@@ -1821,23 +2312,27 @@ function render(): void {
       ${
         state.drawerTab === 'mixer'
           ? `<div class="drawer-prefs">
-              <div class="pref-pills">
+              <button
+                type="button"
+                id="btn-offline-toggle"
+                class="offline-strip ${state.offlineStatus === 'ready' ? 'active' : ''}"
+                data-offline-state="${state.offlineStatus}"
+                style="--offline-pct:${getOfflineProgressPct()}%;"
+                title="${escapeHtml(getOfflineSwitchTooltip())}"
+                aria-pressed="${state.offlineStatus === 'ready'}"
+                ${state.offlineStatus === 'downloading' ? 'disabled' : ''}
+              >
+                ${renderOfflineStripInner()}
+              </button>
+              <div class="pref-pills" role="group" aria-label="Mixer preferences">
                 <button id="btn-voice-toggle" class="btn-secondary ${state.voiceCuesEnabled ? 'active' : ''}" title="Optional spoken cues when focus begins or ends">
-                  Voice: ${state.voiceCuesEnabled ? 'On' : 'Off'}
+                  Cues: ${state.voiceCuesEnabled ? 'On' : 'Off'}
                 </button>
                 <button id="btn-motion-toggle" class="btn-secondary ${state.motionEnabled ? 'active' : ''}" title="Toggle live room animation">
                   Motion: ${state.motionEnabled ? 'On' : 'Still'}
                 </button>
                 <button id="btn-fade-end" class="btn-secondary ${state.fadeAtEndEnabled ? 'active' : ''}" title="Fade soundscape gently to silence when timer finishes">
                   Fade End: ${state.fadeAtEndEnabled ? 'On' : 'Off'}
-                </button>
-                <button
-                  id="btn-offline-toggle"
-                  class="btn-secondary ${state.offlineStatus === 'ready' ? 'active' : ''}"
-                  title="${escapeHtml(getOfflineSwitchTooltip())}"
-                  ${state.offlineStatus === 'downloading' ? 'disabled' : ''}
-                >
-                  ${escapeHtml(getOfflineSwitchLabel())}
                 </button>
                 ${
                   hasUnlockedLights
@@ -1980,6 +2475,14 @@ function renderMixerTab(masterFill: number, toneFill: number): string {
       <div class="tone-scale" aria-hidden="true"><span>Cozy Warm</span><span>Crisp Open</span></div>
     </div>
 
+    <div class="mixer-util-bar">
+      <span class="mixer-util-label">Sound Layers</span>
+      <div class="mixer-util-actions">
+        <button id="btn-stereo-toggle" class="btn-secondary mixer-util-btn ${state.showStereo ? 'active' : ''}" title="Adjust left/right balance per channel">L/R Pan</button>
+        ${isMixModified() ? `<button id="btn-reset-mix" class="btn-secondary mixer-util-btn">Reset Mix</button>` : ''}
+      </div>
+    </div>
+
     <div class="channels-list">
       ${CORE_CHANNELS.map((ch) => renderChannelRow(ch, false)).join('')}
 
@@ -2053,14 +2556,18 @@ function renderJournalTab(): string {
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button
-          id="btn-log-now"
-          class="btn-secondary"
-          ${!state.timerHasStarted || state.timerLoggedThisRun ? 'disabled' : ''}
-          title="Saves elapsed time to Journal only. Finish a full timer to earn Embers & Seals."
-        >
-          Log Partial Block
-        </button>
+        ${
+          state.timerHasStarted && state.timerMode === 'focus'
+            ? `<button
+                id="btn-log-now"
+                class="btn-secondary"
+                ${state.timerLoggedThisRun ? 'disabled' : ''}
+                title="Saves elapsed time to Journal only. Finish a full timer to earn Embers & Seals."
+              >
+                Log Partial Block
+              </button>`
+            : ''
+        }
         <button id="btn-open-breath" class="btn-secondary">
           1-Min Breathing Reset
         </button>
@@ -2075,7 +2582,7 @@ function renderJournalTab(): string {
               <div class="list-card">
                 <div class="list-card-main">
                   <div class="list-card-title">${escapeHtml(s.intention)}</div>
-                  <div class="list-card-sub">${escapeHtml(s.roomName)} · ${s.minutes}m · ${s.localDate || s.timestamp.slice(0, 10)}</div>
+                  <div class="list-card-sub">${escapeHtml(s.roomName)} · ${s.minutes}m · ${s.localDate || s.timestamp.slice(0, 10)}${s.outcome ? ` · ${formatOutcomeLabel(s.outcome)}` : ''}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
                   ${
@@ -2154,7 +2661,7 @@ function renderAboutModal(): string {
           <section class="offline-card" aria-label="Offline mode status">
             <div class="offline-card-top">
               <div class="feedback-label">Offline Copy</div>
-              <span id="about-offline-status" class="status-pill ${state.offlineStatus === 'ready' ? 'earned-pill' : ''}">
+              <span id="about-offline-status" class="status-pill ${state.offlineStatus === 'ready' ? 'offline-ready-pill' : ''}">
                 ${
                   state.offlineStatus === 'ready'
                     ? 'Ready ✓'
@@ -2173,15 +2680,17 @@ function renderAboutModal(): string {
             <div class="offline-meta-grid">
               <span>Size: <strong class="mono">${state.offlineFileCount > 0 ? `${formatBytes(state.offlineTotalBytes)} · ${state.offlineFileCount} files` : getOfflineSizeLabel()}</strong></span>
               <span>Saved: <strong class="mono">${state.offlineSavedAt ? new Date(state.offlineSavedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Not yet'}</strong></span>
-              <span title="navigator.storage.persist() result">Persistence: <strong class="mono">${
-                state.offlineStatus !== 'ready'
-                  ? 'Pending'
-                  : state.offlinePersisted === true
-                    ? 'Protected'
-                    : state.offlinePersisted === false
-                      ? 'Standard'
-                      : 'Unsupported'
-              }</strong></span>
+              ${
+                state.offlineStatus === 'ready'
+                  ? `<span>Storage: <strong class="mono">${
+                      state.offlinePersisted === true
+                        ? 'Protected'
+                        : state.offlinePersisted === false
+                          ? 'Browser-managed'
+                          : 'Standard'
+                    }</strong></span>`
+                  : ''
+              }
             </div>
             <p class="offline-note">
               Offline caching is strictly opt&#8209;in — nothing is stored until you turn it on. Room videos are excluded to keep the download light and smoothly fall back to illustrated stills offline.
@@ -2234,6 +2743,8 @@ function renderAboutModal(): string {
             <div class="shortcut-item"><span>Open The Atelier</span><kbd>A</kbd></div>
             <div class="shortcut-item"><span>Surprise Mix</span><kbd>R</kbd></div>
             <div class="shortcut-item"><span>Toggle Zen View</span><kbd>F</kbd></div>
+            ${CAN_USE_PIP ? '<div class="shortcut-item"><span>Toggle Mini Window</span><kbd>P</kbd></div>' : ''}
+            <div class="shortcut-item"><span>Hardware Keys</span><kbd>Media</kbd></div>
           </div>
 
           <details class="demo-details about-demo">
@@ -2288,6 +2799,10 @@ function bindEvents(): void {
   });
 
   document.getElementById('btn-cycle-light')?.addEventListener('click', cycleEquippedLight);
+
+  document.getElementById('btn-pip')?.addEventListener('click', () => {
+    void toggleMiniWindow();
+  });
 
   document.getElementById('btn-zen')?.addEventListener('click', () => {
     state.zenMode = !state.zenMode;
@@ -2368,6 +2883,8 @@ function bindEvents(): void {
   document.getElementById('intention-input')?.addEventListener('input', (e) => {
     state.intention = (e.target as HTMLInputElement).value;
     persist();
+    syncMediaSessionMetadata();
+    syncMiniWindow();
   });
 
   document.getElementById('input-mix-name')?.addEventListener('input', (e) => {
@@ -2402,6 +2919,13 @@ function bindEvents(): void {
   document.getElementById('btn-timer-toggle')?.addEventListener('click', startOrPauseTimer);
   document.getElementById('btn-timer-reset')?.addEventListener('click', resetTimer);
   document.getElementById('btn-timer-extend')?.addEventListener('click', () => extendTimer(5));
+  document.getElementById('btn-break-breath')?.addEventListener('click', () => {
+    stopBreathingCycle(false);
+    state.drawerOpen = false;
+    state.modal = 'breath';
+    render();
+    runBreathingCycle();
+  });
   document.getElementById('btn-log-now')?.addEventListener('click', logManualSession);
 
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
@@ -2601,7 +3125,8 @@ function bindEvents(): void {
       const found = state.customMixes.find((m) => m.id === btn.dataset.loadMix);
       if (!found) return;
       state.roomId = found.roomId;
-      if (!state.progress.visitedRooms.includes(found.roomId)) {
+      const wasNewRoom = !state.progress.visitedRooms.includes(found.roomId);
+      if (wasNewRoom) {
         state.progress.visitedRooms = [...state.progress.visitedRooms, found.roomId];
         persistProgress();
       }
@@ -2614,9 +3139,24 @@ function bindEvents(): void {
       atmosphere?.setRoom(found.roomId);
       syncEngineAndVisuals();
       ensureAudioPlaying();
+      syncMediaSessionMetadata();
       persist();
       state.drawerTab = 'mixer';
+      if (wasNewRoom) {
+        const { newlyEarned, bonusEmbers } = awardSealsAndNotify(true);
+        if (newlyEarned.length > 0) {
+          enqueueDispatch({
+            kicker: 'Seal Pressed',
+            title: newlyEarned[0].title,
+            sub: newlyEarned[0].rule,
+            embersDelta: bonusEmbers,
+            iconSvg: SEAL_ICONS[newlyEarned[0].id],
+            openTab: 'keepsakes',
+          });
+        }
+      }
       render();
+      syncMiniWindow();
       showToast(`Loaded "${found.name}"`);
     });
   });
@@ -2634,6 +3174,7 @@ function bindEvents(): void {
     btn.addEventListener('click', () => {
       state.sessions = state.sessions.filter((s) => s.id !== btn.dataset.delSession);
       saveSessions(state.sessions);
+      reconcileProgressFromSessions();
       render();
       showToast('Entry removed');
     });
@@ -2684,8 +3225,16 @@ window.addEventListener('keydown', (e) => {
     state.zenMode = !state.zenMode;
     if (state.zenMode) state.drawerOpen = false;
     render();
+  } else if ((e.key === 'p' || e.key === 'P') && CAN_USE_PIP) {
+    e.preventDefault();
+    void toggleMiniWindow();
   } else if (e.key === 'm' || e.key === 'M') {
     state.masterMuted = !state.masterMuted;
+    if (!state.masterMuted && state.masterVolume <= 0.01) {
+      state.masterVolume = 0.5;
+      engine.setMasterVolume(state.masterVolume);
+      persist();
+    }
     engine.setMasterMuted(state.masterMuted);
     render();
     showToast(state.masterMuted ? 'Audio muted' : 'Audio unmuted');
