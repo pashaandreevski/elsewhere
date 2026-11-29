@@ -1,0 +1,13 @@
+.env
+node_modules/
+dist/
+.DS_Store
+__pycache__/
+*.pyc
+
+# Raw high-res build-time source media (65 MB) — optimized runtime media is tracked in public/ (9.1 MB)
+assets/rooms/
+assets/style-lock/
+assets/video/
+assets/audio/
+assets/voices/
