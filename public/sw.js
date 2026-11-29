@@ -1,5 +1,9 @@
-const CACHE_NAME = 'elsewhere-offline-v2';
+// Both placeholders are replaced in dist/sw.js by the precache plugin in vite.config.ts.
+const BUILD_ID = 'dev';
+const BUILD_ASSETS = [];
+const CACHE_NAME = `elsewhere-offline-${BUILD_ID}`;
 const PRECACHE_URLS = [
+  ...BUILD_ASSETS,
   './',
   './index.html',
   './manifest.webmanifest',
